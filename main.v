@@ -23,9 +23,10 @@ const command_notes_add = 'notes.add'
 const command_notes_delete = 'notes.delete'
 const command_notes_update = 'notes.update'
 const command_notes_restore = 'notes.restore'
+const command_notes_pin = 'notes.pin'
 
 const notes_commands = [command_notes_list, command_notes_add, command_notes_delete,
-	command_notes_update, command_notes_restore]
+	command_notes_update, command_notes_restore, command_notes_pin]
 
 // event_notes_changed is pushed from V to every window after a change.
 const event_notes_changed = 'notes.changed'
@@ -45,14 +46,21 @@ pub:
 	id         i64
 	title      string
 	content    string
-	created_at i64 // Unix time in milliseconds
-	updated_at i64 // Unix time in milliseconds; 0 if never edited
+	created_at i64  // Unix time in milliseconds
+	updated_at i64  // Unix time in milliseconds; 0 if never edited
+	pinned     bool // shown above the other notes
 }
 
 // NoteInput is the payload of `notes.add`.
 struct NoteInput {
 	title   string
 	content string
+}
+
+// NotePin is the payload of `notes.pin`.
+struct NotePin {
+	id     i64
+	pinned bool
 }
 
 // NoteUpdate is the payload of `notes.update`.
@@ -171,6 +179,26 @@ pub fn (mut s NotesStore) update(id i64, title string, content string) !string {
 	return json2.encode(edited)
 }
 
+// set_pinned pins or unpins the note with `id` and returns it as JSON.
+// Pinning is not an edit: updated_at and the stored order are unchanged
+// (the frontend shows pinned notes first).
+pub fn (mut s NotesStore) set_pinned(id i64, pinned bool) !string {
+	idx := s.notes.index_by_id(id) or { return error('mobilapp: no note with id ${id}') }
+	old := s.notes[idx]
+	if old.pinned == pinned {
+		return json2.encode(old)
+	}
+	s.notes[idx] = Note{
+		...old
+		pinned: pinned
+	}
+	s.persist() or {
+		s.notes[idx] = old
+		return err
+	}
+	return json2.encode(s.notes[idx])
+}
+
 // restore puts back a deleted note with its original id and dates (to undo
 // a deletion), at its place in the newest-first order, and returns it as
 // JSON. It refuses a note whose id is already used.
@@ -234,6 +262,14 @@ fn handle_restore(mut store NotesStore, payload string) !string {
 	return store.restore(note)!
 }
 
+// handle_pin decodes a `notes.pin` payload: {"id": 1, "pinned": true}.
+fn handle_pin(mut store NotesStore, payload string) !string {
+	input := json2.decode[NotePin](payload) or {
+		return error('mobilapp: invalid notes.pin payload')
+	}
+	return store.set_pinned(input.id, input.pinned)!
+}
+
 // parse_note_id decodes a `notes.delete` payload: the note id.
 fn parse_note_id(payload string) !i64 {
 	raw := payload.trim_space().trim('"')
@@ -246,7 +282,7 @@ fn parse_note_id(payload string) !i64 {
 
 // NotesChanged is the payload of the `notes.changed` event.
 struct NotesChanged {
-	action string // "added", "updated", "deleted" or "restored"
+	action string // "added", "updated", "deleted", "restored", "pinned" or "unpinned"
 	id     i64
 	count  int // number of notes after the change
 }
@@ -341,6 +377,15 @@ fn main() {
 		result := handle_restore(mut store, msg.payload)!
 		note := json2.decode[Note](result)!
 		wb.emit_all(event_notes_changed, notes_changed_payload('restored', note.id, store.notes.len)) or {
+			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
+		}
+		return result
+	})
+	wb.register_command(command_notes_pin, fn [mut store, mut wb] (msg ipc.Message) !string {
+		result := handle_pin(mut store, msg.payload)!
+		note := json2.decode[Note](result)!
+		action := if note.pinned { 'pinned' } else { 'unpinned' }
+		wb.emit_all(event_notes_changed, notes_changed_payload(action, note.id, store.notes.len)) or {
 			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
 		}
 		return result

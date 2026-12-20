@@ -165,12 +165,12 @@ fn test_restore_undoes_delete_in_place() {
 	}
 }
 
-fn test_reads_notes_saved_without_updated_at() {
+fn test_reads_notes_saved_without_updated_at_or_pinned() {
 	dir := temp_dir('no_updated_at')
 	defer { os.rmdir_all(dir) or {} }
 	storage.new_store(dir)!.set(notes_key, '[{"id":1,"title":"T","content":"c","created_at":1}]')!
 	notes := json2.decode[[]Note](new_notes_store(dir)!.list())!
-	assert notes.len == 1 && notes[0].updated_at == 0
+	assert notes.len == 1 && notes[0].updated_at == 0 && !notes[0].pinned
 }
 
 fn test_permissions_grant_every_notes_command() {
@@ -203,4 +203,45 @@ fn test_frontend_assets_cover_every_reference() {
 		}
 		assert r.trim_left('./') in assets, 'not embedded: ${r}'
 	}
+}
+
+fn test_pin_and_unpin() {
+	dir := temp_dir('pin')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	first := json2.decode[Note](store.add('Un', 'a')!)!
+	store.add('Deux', 'b')!
+	assert !first.pinned
+	pinned := json2.decode[Note](handle_pin(mut store, '{"id":${first.id},"pinned":true}')!)!
+	assert pinned.pinned && pinned.updated_at == 0 // pinning is not an edit
+	notes := json2.decode[[]Note](new_notes_store(dir)!.list())!
+	assert notes.map(it.title) == ['Deux', 'Un'] // stored order unchanged
+	assert notes[1].pinned // persisted
+	// Pinning twice is a no-op; unpinning works.
+	assert json2.decode[Note](store.set_pinned(first.id, true)!)!.pinned
+	assert !json2.decode[Note](store.set_pinned(first.id, false)!)!.pinned
+	assert !json2.decode[[]Note](new_notes_store(dir)!.list())![1].pinned
+}
+
+fn test_pin_rejects_invalid_input() {
+	dir := temp_dir('pin_invalid')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	note := json2.decode[Note](store.add('Un', 'a')!)!
+	if _ := store.set_pinned(note.id + 1, true) {
+		assert false, 'missing note pinned'
+	}
+	if _ := handle_pin(mut store, 'nope') {
+		assert false, 'invalid payload accepted'
+	}
+}
+
+fn test_restore_keeps_pinned() {
+	dir := temp_dir('restore_pinned')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	note := json2.decode[Note](store.add('Un', 'a')!)!
+	pinned := json2.decode[Note](store.set_pinned(note.id, true)!)!
+	store.delete(note.id)!
+	assert json2.decode[Note](store.restore(pinned)!)!.pinned
 }

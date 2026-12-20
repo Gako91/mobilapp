@@ -3,8 +3,9 @@
 import { invoke, isBridgeAvailable, listen } from '@vulpi-apps/api'
 
 /**
- * @typedef {{ id: number, title: string, content: string, created_at: number, updated_at: number }} Note
- * @typedef {{ action: 'added' | 'updated' | 'deleted' | 'restored', id: number, count: number }} NotesChanged
+ * @typedef {{ id: number, title: string, content: string, created_at: number, updated_at: number, pinned: boolean }} Note
+ * @typedef {{ action: 'added' | 'updated' | 'deleted' | 'restored' | 'pinned' | 'unpinned', id: number, count: number }} NotesChanged
+ * @typedef {'newest' | 'oldest' | 'modified' | 'title'} SortOrder
  */
 
 const STORAGE_KEY = 'mini-notes'
@@ -66,6 +67,7 @@ export async function addNote(title, content) {
     content,
     created_at: now,
     updated_at: 0,
+    pinned: false,
   }
   writeLocal([note, ...notes])
   emitLocal('added', note.id, notes.length + 1)
@@ -91,6 +93,23 @@ export async function updateNote(id, title, content) {
   writeLocal(notes)
   emitLocal('updated', id, notes.length)
   return note
+}
+
+/**
+ * Pins or unpins a note.
+ * @param {number} id
+ * @param {boolean} pinned
+ * @returns {Promise<Note>}
+ */
+export async function pinNote(id, pinned) {
+  if (isNative) return parse(await invoke('notes.pin', JSON.stringify({ id, pinned })))
+  const notes = readLocal()
+  const idx = notes.findIndex((n) => n.id === id)
+  if (idx < 0) throw new Error(`no note with id ${id}`)
+  notes[idx] = { ...notes[idx], pinned }
+  writeLocal(notes)
+  emitLocal(pinned ? 'pinned' : 'unpinned', id, notes.length)
+  return notes[idx]
 }
 
 /**
@@ -166,4 +185,60 @@ export function searchNotes(notes, query) {
     const text = fold(`${note.title}\n${note.content}`)
     return words.every((word) => text.includes(word))
   })
+}
+
+/** Sort orders offered to the user, with their French labels. */
+export const SORT_ORDERS = /** @type {const} */ ([
+  ['newest', 'Plus récentes'],
+  ['oldest', 'Plus anciennes'],
+  ['modified', 'Modifiées récemment'],
+  ['title', 'Titre (A → Z)'],
+])
+
+const titleCollator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true })
+
+/** @type {Record<SortOrder, (a: Note, b: Note) => number>} */
+const compare = {
+  newest: (a, b) => b.id - a.id,
+  oldest: (a, b) => a.id - b.id,
+  modified: (a, b) =>
+    Math.max(b.updated_at, b.created_at) - Math.max(a.updated_at, a.created_at) || b.id - a.id,
+  title: (a, b) => titleCollator.compare(a.title, b.title) || b.id - a.id,
+}
+
+/**
+ * Returns a sorted copy of `notes`: pinned notes first, each group in `order`.
+ * @param {Note[]} notes
+ * @param {SortOrder} order
+ * @returns {Note[]}
+ */
+export function sortNotes(notes, order) {
+  const cmp = compare[order] ?? compare.newest
+  return [...notes].sort((a, b) => Number(b.pinned) - Number(a.pinned) || cmp(a, b))
+}
+
+const SORT_KEY = 'mini-notes-sort'
+
+/**
+ * The sort order chosen last time (a display preference, kept in the
+ * WebView's localStorage), or 'newest'.
+ * @returns {SortOrder}
+ */
+export function loadSortOrder() {
+  try {
+    const saved = localStorage.getItem(SORT_KEY)
+    if (SORT_ORDERS.some(([value]) => value === saved)) return /** @type {SortOrder} */ (saved)
+  } catch {
+    // Storage unavailable: use the default.
+  }
+  return 'newest'
+}
+
+/** @param {SortOrder} order */
+export function saveSortOrder(order) {
+  try {
+    localStorage.setItem(SORT_KEY, order)
+  } catch {
+    // Storage unavailable: the choice lasts until the app closes.
+  }
 }

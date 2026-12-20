@@ -12,7 +12,9 @@
   let saving = $state(false);
 
   let query = $state('');
-  let visible = $derived(api.searchNotes(notes, query));
+  let sortOrder = $state(api.loadSortOrder());
+  let visible = $derived(api.sortNotes(api.searchNotes(notes, query), sortOrder));
+  let pinnedCount = $derived(visible.filter((n) => n.pinned).length);
 
   /** Id of the note being edited, or null. */
   let editingId = $state(/** @type {number | null} */ (null));
@@ -37,6 +39,8 @@
     updated: 'modifiée',
     deleted: 'supprimée',
     restored: 'restaurée',
+    pinned: 'épinglée',
+    unpinned: 'désépinglée',
   };
 
   /** @param {unknown} e */
@@ -125,6 +129,23 @@
     } catch (e) {
       error = `Impossible de restaurer la note : ${message(e)}`;
     }
+  }
+
+  /** @param {Note} note */
+  async function togglePin(note) {
+    error = '';
+    try {
+      const updated = await api.pinNote(note.id, !note.pinned);
+      notes = notes.map((n) => (n.id === note.id ? updated : n));
+    } catch (e) {
+      error = `Impossible d'épingler la note : ${message(e)}`;
+    }
+  }
+
+  /** @param {Event & { currentTarget: HTMLSelectElement }} event */
+  function changeSort(event) {
+    sortOrder = /** @type {import('./lib/notesApi.js').SortOrder} */ (event.currentTarget.value);
+    api.saveSortOrder(sortOrder);
   }
 
   /** @param {Note} note */
@@ -227,13 +248,20 @@
       </div>
 
       {#if notes.length > 0}
-        <input
-          class="search"
-          type="search"
-          bind:value={query}
-          placeholder="Rechercher dans les notes"
-          aria-label="Rechercher dans les notes"
-        />
+        <div class="list-tools">
+          <input
+            class="search"
+            type="search"
+            bind:value={query}
+            placeholder="Rechercher…"
+            aria-label="Rechercher dans les notes"
+          />
+          <select class="sort" value={sortOrder} onchange={changeSort} aria-label="Trier les notes">
+            {#each api.SORT_ORDERS as [value, label] (value)}
+              <option {value}>{label}</option>
+            {/each}
+          </select>
+        </div>
       {/if}
 
       {#if notes.length === 0}
@@ -250,8 +278,11 @@
         </div>
       {:else}
         <div class="notes-list">
-          {#each visible as note (note.id)}
-            <article class="note-card">
+          {#each visible as note, i (note.id)}
+            {#if pinnedCount > 0 && (i === 0 || i === pinnedCount)}
+              <p class="group-label">{i === 0 ? 'Épinglées' : 'Autres notes'}</p>
+            {/if}
+            <article class="note-card" class:pinned={note.pinned}>
               {#if editingId === note.id}
                 <form class="edit-form" onsubmit={saveEdit}>
                   <input
@@ -283,6 +314,23 @@
                 <div class="note-top">
                   <h4>{note.title}</h4>
                   <div class="note-actions">
+                    <button
+                      class="icon pin"
+                      type="button"
+                      aria-label={note.pinned ? 'Désépingler la note' : 'Épingler la note'}
+                      aria-pressed={note.pinned}
+                      onclick={() => togglePin(note)}
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                        <path
+                          d="M9 3h6l-1 6 4 4v2h-5v6l-1 1-1-1v-6H6v-2l4-4z"
+                          fill={note.pinned ? 'currentColor' : 'none'}
+                          stroke="currentColor"
+                          stroke-width="1.8"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </button>
                     <button
                       class="icon edit"
                       type="button"
