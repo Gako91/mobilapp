@@ -1,44 +1,60 @@
-
 <script>
-  let notes = [
-    {
-      id: 1,
-      title: 'Bienvenue dans Mini Notes',
-      content: 'Ma première application Android avec V, Vulpi et Svelte.',
-      date: new Date().toLocaleDateString('fr-FR')
-    },
-    {
-      id: 2,
-      title: 'Architecture du projet',
-      content: 'Frontend Svelte, backend V et runtime Vulpi.',
-      date: new Date().toLocaleDateString('fr-FR')
-    }
-  ];
+  import { onMount } from 'svelte';
+  import * as api from './lib/notesApi.js';
 
-  let title = '';
-  let content = '';
+  /** @type {import('./lib/notesApi.js').Note[]} */
+  let notes = $state([]);
+  let title = $state('');
+  let content = $state('');
+  let error = $state('');
+  let saving = $state(false);
 
-  function addNote(event) {
-    event.preventDefault();
-
-    if (!title.trim() || !content.trim()) return;
-
-    notes = [
-      {
-        id: Date.now(),
-        title: title.trim(),
-        content: content.trim(),
-        date: new Date().toLocaleDateString('fr-FR')
-      },
-      ...notes
-    ];
-
-    title = '';
-    content = '';
+  /** @param {unknown} e */
+  function message(e) {
+    return e instanceof Error ? e.message : String(e);
   }
 
-  function deleteNote(id) {
-    notes = notes.filter(note => note.id !== id);
+  /** @param {number} ms */
+  function formatDate(ms) {
+    return new Date(ms).toLocaleDateString('fr-FR');
+  }
+
+  onMount(async () => {
+    try {
+      notes = await api.listNotes();
+    } catch (e) {
+      error = `Impossible de charger les notes : ${message(e)}`;
+    }
+  });
+
+  /** @param {SubmitEvent} event */
+  async function addNote(event) {
+    event.preventDefault();
+    if (!title.trim() || !content.trim() || saving) return;
+
+    saving = true;
+    error = '';
+    try {
+      const note = await api.addNote(title.trim(), content.trim());
+      notes = [note, ...notes];
+      title = '';
+      content = '';
+    } catch (e) {
+      error = `Impossible d'ajouter la note : ${message(e)}`;
+    } finally {
+      saving = false;
+    }
+  }
+
+  /** @param {number} id */
+  async function deleteNote(id) {
+    error = '';
+    try {
+      await api.deleteNote(id);
+      notes = notes.filter((note) => note.id !== id);
+    } catch (e) {
+      error = `Impossible de supprimer la note : ${message(e)}`;
+    }
   }
 </script>
 
@@ -85,7 +101,11 @@
           required
         ></textarea>
 
-        <button type="submit">+ Ajouter une note</button>
+        {#if error}
+          <p class="error" role="alert">{error}</p>
+        {/if}
+
+        <button type="submit" disabled={saving}>+ Ajouter une note</button>
       </form>
     </section>
 
@@ -115,7 +135,7 @@
                 >×</button>
               </div>
               <p>{note.content}</p>
-              <span class="date">{note.date}</span>
+              <span class="date">{formatDate(note.created_at)}</span>
             </article>
           {/each}
         </div>

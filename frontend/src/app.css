@@ -215,3 +215,9 @@ footer {
     font-size: 26px;
   }
 }
+
+.error {
+  margin: 0;
+  color: #f87171;
+  font-size: 0.9rem;
+}

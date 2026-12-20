@@ -1,11 +1,215 @@
+// Mini Notes: Vulpi application serving the Svelte frontend and storing
+// notes natively through the storage plugin.
+//
+// Build the frontend first (`npm run build` in frontend/): its output is
+// embedded into the binary with $embed_file.
 module main
 
-import io
+import json2
+import os
+import time
+import vulpi.capabilities
+import vulpi.ipc
+import vulpi.plugins.osinfo
+import vulpi.plugins.storage
+import vulpi.runtime
+
+const app_id = 'dev.vulpi.mobilapp'
+const window_name = 'main'
+const app_origin = 'vulpi://app'
+
+const command_notes_list = 'notes.list'
+const command_notes_add = 'notes.add'
+const command_notes_delete = 'notes.delete'
+
+// notes_key is the storage key holding the whole notes list as JSON.
+const notes_key = 'notes'
+
+const max_title_len = 80
+const max_content_len = 10000
+
+// Note is one note, as exchanged with the frontend.
+pub struct Note {
+pub:
+	id         i64
+	title      string
+	content    string
+	created_at i64 // Unix time in milliseconds
+}
+
+// NoteInput is the payload of `notes.add`.
+struct NoteInput {
+	title   string
+	content string
+}
+
+// NotesStore keeps notes in memory, newest first, and persists the full
+// list under one storage key on every change.
+@[heap]
+pub struct NotesStore {
+mut:
+	notes   []Note
+	backing storage.Store
+}
+
+// new_notes_store opens the store under `data_dir` and loads saved notes.
+pub fn new_notes_store(data_dir string) !&NotesStore {
+	backing := storage.new_store(data_dir)!
+	mut store := &NotesStore{
+		backing: backing
+	}
+	if backing.has(notes_key) {
+		raw := backing.get(notes_key)!
+		store.notes = json2.decode[[]Note](raw) or {
+			return error('mobilapp: corrupt notes data: ${err.msg()}')
+		}
+	}
+	return store
+}
+
+fn (mut s NotesStore) persist() ! {
+	s.backing.set(notes_key, json2.encode(s.notes))!
+}
+
+// list returns all notes as a JSON array, newest first.
+pub fn (s &NotesStore) list() string {
+	return json2.encode(s.notes)
+}
+
+// add validates and saves a note, and returns it as JSON.
+pub fn (mut s NotesStore) add(title string, content string) !string {
+	t := title.trim_space()
+	c := content.trim_space()
+	if t == '' || c == '' {
+		return error('mobilapp: title and content must not be empty')
+	}
+	if t.runes().len > max_title_len {
+		return error('mobilapp: title is longer than ${max_title_len} characters')
+	}
+	if c.runes().len > max_content_len {
+		return error('mobilapp: content is longer than ${max_content_len} characters')
+	}
+	mut id := time.now().unix_milli()
+	// Keep ids unique even when two notes are added in the same millisecond.
+	if s.notes.len > 0 && id <= s.notes[0].id {
+		id = s.notes[0].id + 1
+	}
+	note := Note{
+		id:         id
+		title:      t
+		content:    c
+		created_at: time.now().unix_milli()
+	}
+	s.notes.prepend(note)
+	s.persist() or {
+		s.notes.delete(0)
+		return err
+	}
+	return json2.encode(note)
+}
+
+// delete removes the note with `id`; it returns an error if none exists.
+pub fn (mut s NotesStore) delete(id i64) ! {
+	idx := s.notes.index_by_id(id) or { return error('mobilapp: no note with id ${id}') }
+	removed := s.notes[idx]
+	s.notes.delete(idx)
+	s.persist() or {
+		s.notes.insert(idx, removed)
+		return err
+	}
+}
+
+fn (notes []Note) index_by_id(id i64) ?int {
+	for i, n in notes {
+		if n.id == id {
+			return i
+		}
+	}
+	return none
+}
+
+// handle_add decodes a `notes.add` payload: {"title": "...", "content": "..."}.
+fn handle_add(mut store NotesStore, payload string) !string {
+	input := json2.decode[NoteInput](payload) or {
+		return error('mobilapp: invalid notes.add payload')
+	}
+	return store.add(input.title, input.content)!
+}
+
+// handle_delete decodes a `notes.delete` payload: the note id.
+fn handle_delete(mut store NotesStore, payload string) !string {
+	raw := payload.trim_space().trim('"')
+	id := raw.i64()
+	if raw == '' || '${id}' != raw {
+		return error('mobilapp: invalid note id "${payload}"')
+	}
+	store.delete(id)!
+	return 'ok'
+}
+
+// data_dir returns the per-user application data directory for notes.
+fn data_dir() string {
+	base := osinfo.standard_dirs().data_dir
+	root := if base != '' { base } else { os.temp_dir() }
+	return os.join_path(root, 'mobilapp', 'notes')
+}
+
+// app_permissions grants exactly the notes commands to the app window.
+fn app_permissions() capabilities.PermissionSet {
+	mut perms := capabilities.new_permission_set()
+	for cmd in [command_notes_list, command_notes_add, command_notes_delete] {
+		perms.grant(capabilities.Capability{
+			window:  window_name
+			command: cmd
+			scopes:  [app_origin]
+		})
+	}
+	return perms
+}
+
+// frontend_assets embeds the Vite build output (frontend/dist).
+fn frontend_assets() map[string][]u8 {
+	return {
+		'index.html':       $embed_file('frontend/dist/index.html').to_bytes()
+		'assets/app.js':    $embed_file('frontend/dist/assets/app.js').to_bytes()
+		'assets/style.css': $embed_file('frontend/dist/assets/style.css').to_bytes()
+		'favicon.svg':      $embed_file('frontend/dist/favicon.svg').to_bytes()
+	}
+}
+
+fn C.GC_allow_register_threads()
 
 fn main() {
-	mut bytes_ := 'abcdef'.bytes()
+	// On Android, Vulpi's JNI glue registers the UI and WebView threads with
+	// Boehm GC (GC_register_my_thread), which aborts unless explicit thread
+	// registration was enabled first. Enable it before any callback is set up.
+	// (Not behind `$if gcboehm ?`: the Android build only defines the GC at C
+	// compile time, so that check is false there although Boehm is linked.)
+	C.GC_allow_register_threads()
+	dir := data_dir()
+	os.mkdir_all(dir) or { panic('mobilapp: cannot create ${dir}: ${err}') }
+	mut store := new_notes_store(dir) or { panic(err) }
 
-	assert io.copy_bytes(mut bytes_[2..], bytes_[..4]) == 4
-	assert bytes_.bytestr() == 'ababcd'
-	println('Hello World!')
+	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
+		window_name: window_name
+		url:         '${app_origin}/index.html'
+		origin:      app_origin
+		app_id:      app_id
+		app_name:    'Mini Notes'
+		perms:       app_permissions()
+		assets:      frontend_assets()
+	}) or { panic(err) }
+
+	wb.register_command(command_notes_list, fn [store] (_msg ipc.Message) !string {
+		return store.list()
+	})
+	wb.register_command(command_notes_add, fn [mut store] (msg ipc.Message) !string {
+		return handle_add(mut store, msg.payload)!
+	})
+	wb.register_command(command_notes_delete, fn [mut store] (msg ipc.Message) !string {
+		return handle_delete(mut store, msg.payload)!
+	})
+
+	_ = wb.create_window('Mini Notes', 420, 840) or { panic(err) }
+	wb.run() or { panic(err) }
 }
