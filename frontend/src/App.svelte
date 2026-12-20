@@ -8,18 +8,26 @@
   let notes = $state([]);
   let title = $state('');
   let content = $state('');
+  let tagsText = $state('');
   let error = $state('');
   let saving = $state(false);
 
   let query = $state('');
   let sortOrder = $state(api.loadSortOrder());
-  let visible = $derived(api.sortNotes(api.searchNotes(notes, query), sortOrder));
+  let tags = $derived(api.allTags(notes));
+  /** Tag chosen to filter the list, or ''. */
+  let activeTag = $state('');
+  let filtered = $derived(query.trim() !== '' || activeTag !== '');
+  let visible = $derived(
+    api.sortNotes(api.searchNotes(api.filterByTag(notes, activeTag), query), sortOrder),
+  );
   let pinnedCount = $derived(visible.filter((n) => n.pinned).length);
 
   /** Id of the note being edited, or null. */
   let editingId = $state(/** @type {number | null} */ (null));
   let editTitle = $state('');
   let editContent = $state('');
+  let editTags = $state('');
   let editError = $state('');
   let editSaving = $state(false);
 
@@ -31,6 +39,9 @@
   let toast = $state(null);
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let toastTimer;
+  let exporting = $state(false);
+  let exportError = $state('');
+
   /** Notes being deleted, by id, until their `deleted` event arrives. */
   const deleting = new Map();
 
@@ -91,10 +102,11 @@
     saving = true;
     error = '';
     try {
-      const note = await api.addNote(title.trim(), content.trim());
+      const note = await api.addNote(title.trim(), content.trim(), api.parseTags(tagsText));
       notes = [note, ...notes];
       title = '';
       content = '';
+      tagsText = '';
     } catch (e) {
       error = `Impossible d'ajouter la note : ${message(e)}`;
     } finally {
@@ -111,6 +123,7 @@
       await api.deleteNote(note.id);
       notes = notes.filter((n) => n.id !== note.id);
       if (editingId === note.id) editingId = null;
+      dropStaleTag();
     } catch (e) {
       deleting.delete(note.id);
       error = `Impossible de supprimer la note : ${message(e)}`;
@@ -148,11 +161,42 @@
     api.saveSortOrder(sortOrder);
   }
 
+  /** @param {string} tag */
+  function selectTag(tag) {
+    activeTag = activeTag.toLowerCase() === tag.toLowerCase() ? '' : tag;
+  }
+
+  /**
+   * Clears the tag filter once no note carries the tag any more (after a
+   * deletion or an edit), so that it does not come back by surprise if the
+   * note is restored.
+   */
+  function dropStaleTag() {
+    if (activeTag && api.filterByTag(notes, activeTag).length === 0) activeTag = '';
+  }
+
+  /** @param {import('./lib/notesApi.js').ExportFormat} format */
+  async function exportNotes(format) {
+    if (exporting) return;
+    exporting = true;
+    exportError = '';
+    try {
+      const result = await api.exportNotes(format);
+      // On mobile the share sheet is now open: nothing more to say.
+      if (!result.shared) showToast(`Notes exportées dans ${result.path}`);
+    } catch (e) {
+      exportError = `Impossible d'exporter les notes : ${message(e)}`;
+    } finally {
+      exporting = false;
+    }
+  }
+
   /** @param {Note} note */
   async function startEdit(note) {
     editingId = note.id;
     editTitle = note.title;
     editContent = note.content;
+    editTags = note.tags.join(', ');
     editError = '';
     await tick();
     document.getElementById(`edit-title-${note.id}`)?.focus();
@@ -172,9 +216,15 @@
     editSaving = true;
     editError = '';
     try {
-      const updated = await api.updateNote(id, editTitle.trim(), editContent.trim());
+      const updated = await api.updateNote(
+        id,
+        editTitle.trim(),
+        editContent.trim(),
+        api.parseTags(editTags),
+      );
       notes = notes.map((n) => (n.id === id ? updated : n));
       editingId = null;
+      dropStaleTag();
     } catch (e) {
       editError = `Impossible de modifier la note : ${message(e)}`;
     } finally {
@@ -231,6 +281,12 @@
           required
         ></textarea>
 
+        <input
+          bind:value={tagsText}
+          placeholder="Étiquettes, séparées par des virgules"
+          aria-label="Étiquettes"
+        />
+
         {#if error}
           <p class="error" role="alert">{error}</p>
         {/if}
@@ -243,7 +299,7 @@
       <div class="section-heading">
         <h3>Mes notes</h3>
         <span>
-          {query.trim() ? `${visible.length} / ${notes.length}` : notes.length} éléments
+          {filtered ? `${visible.length} / ${notes.length}` : notes.length} éléments
         </span>
       </div>
 
@@ -264,6 +320,19 @@
         </div>
       {/if}
 
+      {#if tags.length > 0}
+        <div class="tag-bar" role="group" aria-label="Filtrer par étiquette">
+          {#each tags as { tag, count } (tag)}
+            <button
+              type="button"
+              class="tag"
+              aria-pressed={activeTag.toLowerCase() === tag.toLowerCase()}
+              onclick={() => selectTag(tag)}
+            >#{tag} <span class="tag-count">{count}</span></button>
+          {/each}
+        </div>
+      {/if}
+
       {#if notes.length === 0}
         <div class="empty">
           <span class="empty-icon">✎</span>
@@ -274,7 +343,10 @@
         <div class="empty">
           <span class="empty-icon">⌕</span>
           <h3>Aucun résultat</h3>
-          <p>Aucune note ne contient « {query.trim()} ».</p>
+          <p>
+            Aucune note ne contient « {query.trim()} »{#if activeTag}
+              avec l'étiquette #{activeTag}{/if}.
+          </p>
         </div>
       {:else}
         <div class="notes-list">
@@ -300,6 +372,12 @@
                     required
                     onkeydown={editKeydown}
                   ></textarea>
+                  <input
+                    bind:value={editTags}
+                    placeholder="Étiquettes, séparées par des virgules"
+                    aria-label="Étiquettes"
+                    onkeydown={editKeydown}
+                  />
 
                   {#if editError}
                     <p class="error" role="alert">{editError}</p>
@@ -346,6 +424,18 @@
                   </div>
                 </div>
                 <p>{note.content}</p>
+                {#if note.tags.length > 0}
+                  <div class="tags">
+                    {#each note.tags as tag (tag)}
+                      <button
+                        type="button"
+                        class="tag"
+                        aria-pressed={activeTag.toLowerCase() === tag.toLowerCase()}
+                        onclick={() => selectTag(tag)}
+                      >#{tag}</button>
+                    {/each}
+                  </div>
+                {/if}
                 <span class="date">
                   {formatDate(note.created_at)}
                   {#if note.updated_at}· modifiée le {formatDate(note.updated_at)}{/if}
@@ -356,6 +446,28 @@
         </div>
       {/if}
     </section>
+
+    {#if notes.length > 0}
+      <section class="export">
+        <h3>Exporter mes notes</h3>
+        <p>
+          {api.isNative && /Android|iPhone|iPad/.test(navigator.userAgent)
+            ? 'Le fichier s\'ouvre dans le menu de partage : Drive, e-mail, messagerie…'
+            : 'Le fichier est enregistré dans ton dossier de téléchargements.'}
+        </p>
+        <div class="export-actions">
+          <button type="button" disabled={exporting} onclick={() => exportNotes('json')}>
+            Sauvegarde (JSON)
+          </button>
+          <button type="button" disabled={exporting} onclick={() => exportNotes('markdown')}>
+            Texte (Markdown)
+          </button>
+        </div>
+        {#if exportError}
+          <p class="error" role="alert">{exportError}</p>
+        {/if}
+      </section>
+    {/if}
   </main>
 
   {#if toast}

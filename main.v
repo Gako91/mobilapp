@@ -24,9 +24,10 @@ const command_notes_delete = 'notes.delete'
 const command_notes_update = 'notes.update'
 const command_notes_restore = 'notes.restore'
 const command_notes_pin = 'notes.pin'
+const command_notes_export = 'notes.export'
 
 const notes_commands = [command_notes_list, command_notes_add, command_notes_delete,
-	command_notes_update, command_notes_restore, command_notes_pin]
+	command_notes_update, command_notes_restore, command_notes_pin, command_notes_export]
 
 // event_notes_changed is pushed from V to every window after a change.
 const event_notes_changed = 'notes.changed'
@@ -39,6 +40,8 @@ const notes_file_mode = u32(0o600)
 
 const max_title_len = 80
 const max_content_len = 10000
+const max_tags = 10
+const max_tag_len = 30
 
 // Note is one note, as exchanged with the frontend.
 pub struct Note {
@@ -49,12 +52,14 @@ pub:
 	created_at i64  // Unix time in milliseconds
 	updated_at i64  // Unix time in milliseconds; 0 if never edited
 	pinned     bool // shown above the other notes
+	tags       []string
 }
 
 // NoteInput is the payload of `notes.add`.
 struct NoteInput {
 	title   string
 	content string
+	tags    []string
 }
 
 // NotePin is the payload of `notes.pin`.
@@ -68,6 +73,7 @@ struct NoteUpdate {
 	id      i64
 	title   string
 	content string
+	tags    []string
 }
 
 // NotesStore keeps notes in memory, newest first, and persists the full
@@ -126,9 +132,40 @@ fn clean_fields(title string, content string) !(string, string) {
 	return t, c
 }
 
+// clean_tags trims tags (and a leading '#'), collapses inner spaces, drops
+// empty ones and case-insensitive duplicates, and checks their count and
+// length. The first spelling of a tag is kept.
+fn clean_tags(raw []string) ![]string {
+	mut tags := []string{}
+	mut seen := map[string]bool{}
+	for r in raw {
+		tag := r.trim_space().trim_left('#').fields().join(' ')
+		if tag == '' {
+			continue
+		}
+		if tag.contains(',') {
+			return error('mobilapp: a tag must not contain a comma')
+		}
+		if tag.runes().len > max_tag_len {
+			return error('mobilapp: tag "${tag}" is longer than ${max_tag_len} characters')
+		}
+		key := tag.to_lower()
+		if key in seen {
+			continue
+		}
+		seen[key] = true
+		tags << tag
+	}
+	if tags.len > max_tags {
+		return error('mobilapp: a note has at most ${max_tags} tags')
+	}
+	return tags
+}
+
 // add validates and saves a note, and returns it as JSON.
-pub fn (mut s NotesStore) add(title string, content string) !string {
+pub fn (mut s NotesStore) add(title string, content string, tags ...string) !string {
 	t, c := clean_fields(title, content)!
+	clean := clean_tags(tags)!
 	mut id := time.now().unix_milli()
 	// Keep ids unique even when two notes are added in the same millisecond.
 	if s.notes.len > 0 && id <= s.notes[0].id {
@@ -139,6 +176,7 @@ pub fn (mut s NotesStore) add(title string, content string) !string {
 		title:      t
 		content:    c
 		created_at: time.now().unix_milli()
+		tags:       clean
 	}
 	s.notes.prepend(note)
 	s.persist() or {
@@ -159,16 +197,18 @@ pub fn (mut s NotesStore) delete(id i64) ! {
 	}
 }
 
-// update replaces the title and content of the note with `id`, keeps its
-// place in the list, and returns the edited note as JSON.
-pub fn (mut s NotesStore) update(id i64, title string, content string) !string {
+// update replaces the title, content and tags of the note with `id`, keeps
+// its place in the list, and returns the edited note as JSON.
+pub fn (mut s NotesStore) update(id i64, title string, content string, tags ...string) !string {
 	idx := s.notes.index_by_id(id) or { return error('mobilapp: no note with id ${id}') }
 	t, c := clean_fields(title, content)!
+	clean := clean_tags(tags)!
 	old := s.notes[idx]
 	edited := Note{
 		...old
 		title:      t
 		content:    c
+		tags:       clean
 		updated_at: time.now().unix_milli()
 	}
 	s.notes[idx] = edited
@@ -214,6 +254,7 @@ pub fn (mut s NotesStore) restore(note Note) !string {
 		...note
 		title:   t
 		content: c
+		tags:    clean_tags(note.tags)!
 	}
 	mut idx := 0
 	for idx < s.notes.len && s.notes[idx].id > restored.id {
@@ -241,7 +282,7 @@ fn handle_add(mut store NotesStore, payload string) !string {
 	input := json2.decode[NoteInput](payload) or {
 		return error('mobilapp: invalid notes.add payload')
 	}
-	return store.add(input.title, input.content)!
+	return store.add(input.title, input.content, ...input.tags)!
 }
 
 // handle_update decodes a `notes.update` payload:
@@ -250,7 +291,7 @@ fn handle_update(mut store NotesStore, payload string) !string {
 	input := json2.decode[NoteUpdate](payload) or {
 		return error('mobilapp: invalid notes.update payload')
 	}
-	return store.update(input.id, input.title, input.content)!
+	return store.update(input.id, input.title, input.content, ...input.tags)!
 }
 
 // handle_restore decodes a `notes.restore` payload: a whole note, as
@@ -389,6 +430,9 @@ fn main() {
 			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
 		}
 		return result
+	})
+	wb.register_command(command_notes_export, fn [store] (msg ipc.Message) !string {
+		return handle_export(store, msg.payload)!
 	})
 	wb.register_command(command_notes_delete, fn [mut store, mut wb] (msg ipc.Message) !string {
 		id := parse_note_id(msg.payload)!

@@ -335,7 +335,9 @@ footer {
   display: flex;
   align-items: center;
   gap: 14px;
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
 }
 
 .toast button {
@@ -345,4 +347,83 @@ footer {
   font-weight: 700;
   padding: 2px 0;
   cursor: pointer;
+}
+
+.tag-bar, .tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag-bar {
+  margin-bottom: 14px;
+}
+
+.tags {
+  margin: -4px 0 10px;
+}
+
+.tag {
+  border: 1px solid #34445c;
+  background: #111c2d;
+  color: #a9b6ff;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tag[aria-pressed='true'] {
+  background: #647cf6;
+  border-color: #647cf6;
+  color: #fff;
+}
+
+.tag-count {
+  color: #91a0b7;
+  font-size: 11px;
+}
+
+.tag[aria-pressed='true'] .tag-count {
+  color: #dfe5ff;
+}
+
+.export {
+  margin-top: 35px;
+  background: #1a2639;
+  border: 1px solid #29384e;
+  border-radius: 16px;
+  padding: 20px;
+  display: grid;
+  gap: 12px;
+}
+
+.export h3 {
+  font-size: 15px;
+}
+
+.export > p:not(.error) {
+  color: #91a0b7;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.export-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.export-actions button {
+  background: #29384e;
+  color: #e8edf5;
+  border: 0;
+  border-radius: 10px;
+  padding: 12px 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.export-actions button:disabled {
+  opacity: 0.6;
 }

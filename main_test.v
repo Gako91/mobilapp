@@ -2,6 +2,7 @@ module main
 
 import json2
 import os
+import time
 import vulpi.plugins.storage
 
 fn temp_dir(name string) string {
@@ -244,4 +245,117 @@ fn test_restore_keeps_pinned() {
 	pinned := json2.decode[Note](store.set_pinned(note.id, true)!)!
 	store.delete(note.id)!
 	assert json2.decode[Note](store.restore(pinned)!)!.pinned
+}
+
+fn test_tags_are_cleaned_on_add_update_and_restore() {
+	dir := temp_dir('tags')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	added := json2.decode[Note](handle_add(mut store,
+		'{"title":"T","content":"c","tags":["  Travail ","#idées","travail","","Mes   projets"]}')!)!
+	assert added.tags == ['Travail', 'idées', 'Mes projets']
+	edited := json2.decode[Note](handle_update(mut store,
+		'{"id":${added.id},"title":"T","content":"c","tags":["perso"]}')!)!
+	assert edited.tags == ['perso']
+	assert json2.decode[[]Note](new_notes_store(dir)!.list())![0].tags == ['perso']
+	// Without tags in the payload, a note has none.
+	plain := json2.decode[Note](handle_add(mut store, '{"title":"U","content":"d"}')!)!
+	assert plain.tags == []
+	store.delete(edited.id)!
+	assert json2.decode[Note](store.restore(edited)!)!.tags == ['perso']
+}
+
+fn test_tags_are_validated() {
+	dir := temp_dir('tags_invalid')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	if _ := store.add('T', 'c', 'x'.repeat(max_tag_len + 1)) {
+		assert false, 'long tag accepted'
+	}
+	if _ := store.add('T', 'c', 'a,b') {
+		assert false, 'tag with a comma accepted'
+	}
+	too_many := []string{len: max_tags + 1, init: 'tag${index}'}
+	if _ := store.add('T', 'c', ...too_many) {
+		assert false, 'too many tags accepted'
+	}
+	assert store.list() == '[]'
+}
+
+fn export_fixture() []Note {
+	return [
+		Note{
+			id:         3
+			title:      'Courses'
+			content:    'Pain\nLait'
+			created_at: 1797800000000
+			tags:       ['maison', 'à faire']
+		},
+		Note{
+			id:         2
+			title:      'Idée'
+			content:    'Une appli'
+			created_at: 1797700000000
+			updated_at: 1797790000000
+			pinned:     true
+		},
+	]
+}
+
+fn test_export_json_is_a_complete_backup() {
+	now := time.unix_milli(1797900000000)
+	text := export_text(export_fixture(), 'json', now)!
+	doc := json2.decode[ExportDocument](text)!
+	assert doc.app == app_id && doc.version == 1 && doc.exported_at == 1797900000000
+	assert doc.notes == export_fixture()
+	assert text.contains('\n  ') // indented, readable
+}
+
+fn test_export_markdown_lists_pinned_first_with_details() {
+	now := time.unix_milli(1797900000000)
+	md := export_text(export_fixture(), 'markdown', now)!
+	assert md.starts_with('# Mini Notes\n\n_2 notes, exportées le ')
+	assert md.index('## Idée') or { -1 } < md.index('## Courses') or { -1 } // pinned first
+	assert md.contains('_Épinglée · Créée le ${format_date(1797700000000)} · modifiée le ${format_date(1797790000000)}_')
+	assert md.contains('#maison #à_faire')
+	assert md.contains('Pain  \nLait') // Markdown line break
+	if _ := export_text(export_fixture(), 'pdf', now) {
+		assert false, 'unknown format accepted'
+	}
+}
+
+fn test_export_file_names_never_overwrite() {
+	dir := temp_dir('export_names')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	now := time.now()
+	name := export_file_name('markdown', now)
+	assert name.starts_with('mini-notes-') && name.ends_with('.md')
+	assert export_file_name('json', now).ends_with('.json')
+	first := unique_path(dir, name)
+	os.write_file(first, 'x')!
+	second := unique_path(dir, name)
+	assert second == os.join_path(dir, name.replace('.md', '-2.md'))
+	os.write_file(second, 'x')!
+	assert unique_path(dir, name).ends_with('-3.md')
+}
+
+fn test_xdg_download_dir() {
+	conf := '# comment\nXDG_DESKTOP_DIR="\$HOME/Bureau"\nXDG_DOWNLOAD_DIR="\$HOME/Téléchargements"\n'
+	assert xdg_download_dir(conf, '/home/u') == '/home/u/Téléchargements'
+	assert xdg_download_dir('XDG_DOWNLOAD_DIR="\$HOME/"', '/home/u') == '/home/u/'
+	assert xdg_download_dir('XDG_DOWNLOAD_DIR="\$HOME"', '/home/u') == ''
+	assert xdg_download_dir('', '/home/u') == ''
+}
+
+fn test_handle_export_rejects_bad_payloads() {
+	dir := temp_dir('export_payload')
+	defer { os.rmdir_all(dir) or {} }
+	store := new_notes_store(dir)!
+	if _ := handle_export(store, '{"format":"pdf"}') {
+		assert false, 'unknown format accepted'
+	}
+	if _ := handle_export(store, 'nope') {
+		assert false, 'invalid payload accepted'
+	}
 }

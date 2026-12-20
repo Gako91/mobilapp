@@ -3,9 +3,11 @@
 import { invoke, isBridgeAvailable, listen } from '@vulpi-apps/api'
 
 /**
- * @typedef {{ id: number, title: string, content: string, created_at: number, updated_at: number, pinned: boolean }} Note
+ * @typedef {{ id: number, title: string, content: string, created_at: number, updated_at: number, pinned: boolean, tags: string[] }} Note
  * @typedef {{ action: 'added' | 'updated' | 'deleted' | 'restored' | 'pinned' | 'unpinned', id: number, count: number }} NotesChanged
  * @typedef {'newest' | 'oldest' | 'modified' | 'title'} SortOrder
+ * @typedef {'json' | 'markdown'} ExportFormat
+ * @typedef {{ path: string, shared: boolean }} ExportResult
  */
 
 const STORAGE_KEY = 'mini-notes'
@@ -31,10 +33,20 @@ function parse(raw) {
 /** @returns {Note[]} */
 function readLocal() {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
+    const notes = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
+    return notes.map((/** @type {Note} */ n) => ({ ...n, tags: n.tags ?? [] }))
   } catch {
     return []
   }
+}
+
+/**
+ * Browser stand-in for V's tag cleaning: drops case-insensitive duplicates.
+ * @param {string[]} tags
+ */
+function dedupeTags(tags) {
+  const seen = new Set()
+  return tags.filter((t) => !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()))
 }
 
 /** @param {Note[]} notes */
@@ -51,13 +63,27 @@ export async function listNotes() {
 }
 
 /**
+ * Splits "travail, #idées" into ["travail", "idées"]. V cleans tags again
+ * (spaces, duplicates, limits): this only parses the input field.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function parseTags(text) {
+  return text
+    .split(',')
+    .map((t) => t.trim().replace(/^#+/, '').replace(/\s+/g, ' '))
+    .filter(Boolean)
+}
+
+/**
  * @param {string} title
  * @param {string} content
+ * @param {string[]} [tags]
  * @returns {Promise<Note>}
  */
-export async function addNote(title, content) {
+export async function addNote(title, content, tags = []) {
   if (isNative) {
-    return parse(await invoke('notes.add', JSON.stringify({ title, content })))
+    return parse(await invoke('notes.add', JSON.stringify({ title, content, tags })))
   }
   const notes = readLocal()
   const now = Date.now()
@@ -68,6 +94,7 @@ export async function addNote(title, content) {
     created_at: now,
     updated_at: 0,
     pinned: false,
+    tags: dedupeTags(tags),
   }
   writeLocal([note, ...notes])
   emitLocal('added', note.id, notes.length + 1)
@@ -75,20 +102,21 @@ export async function addNote(title, content) {
 }
 
 /**
- * Replaces a note's title and content.
+ * Replaces a note's title, content and tags.
  * @param {number} id
  * @param {string} title
  * @param {string} content
+ * @param {string[]} [tags]
  * @returns {Promise<Note>}
  */
-export async function updateNote(id, title, content) {
+export async function updateNote(id, title, content, tags = []) {
   if (isNative) {
-    return parse(await invoke('notes.update', JSON.stringify({ id, title, content })))
+    return parse(await invoke('notes.update', JSON.stringify({ id, title, content, tags })))
   }
   const notes = readLocal()
   const idx = notes.findIndex((n) => n.id === id)
   if (idx < 0) throw new Error(`no note with id ${id}`)
-  const note = { ...notes[idx], title, content, updated_at: Date.now() }
+  const note = { ...notes[idx], title, content, tags: dedupeTags(tags), updated_at: Date.now() }
   notes[idx] = note
   writeLocal(notes)
   emitLocal('updated', id, notes.length)
@@ -172,7 +200,7 @@ function fold(text) {
 }
 
 /**
- * Keeps the notes whose title or content contains every word of `query`,
+ * Keeps the notes whose title, content or tags contain every word of `query`,
  * ignoring case and accents.
  * @param {Note[]} notes
  * @param {string} query
@@ -182,7 +210,7 @@ export function searchNotes(notes, query) {
   const words = fold(query).split(/\s+/).filter(Boolean)
   if (words.length === 0) return notes
   return notes.filter((note) => {
-    const text = fold(`${note.title}\n${note.content}`)
+    const text = fold(`${note.title}\n${note.content}\n${(note.tags ?? []).join('\n')}`)
     return words.every((word) => text.includes(word))
   })
 }
@@ -241,4 +269,56 @@ export function saveSortOrder(order) {
   } catch {
     // Storage unavailable: the choice lasts until the app closes.
   }
+}
+
+/**
+ * Every tag in use, with how many notes carry it, sorted by name. Tags that
+ * differ only by case or accents are counted together.
+ * @param {Note[]} notes
+ * @returns {{ tag: string, count: number }[]}
+ */
+export function allTags(notes) {
+  /** @type {Map<string, { tag: string, count: number }>} */
+  const byKey = new Map()
+  for (const note of notes) {
+    for (const tag of note.tags ?? []) {
+      const key = fold(tag)
+      const entry = byKey.get(key)
+      if (entry) entry.count++
+      else byKey.set(key, { tag, count: 1 })
+    }
+  }
+  return [...byKey.values()].sort((a, b) => titleCollator.compare(a.tag, b.tag))
+}
+
+/**
+ * Keeps the notes carrying `tag` (ignoring case and accents); all notes if
+ * `tag` is empty.
+ * @param {Note[]} notes
+ * @param {string} tag
+ * @returns {Note[]}
+ */
+export function filterByTag(notes, tag) {
+  if (!tag) return notes
+  const key = fold(tag)
+  return notes.filter((note) => (note.tags ?? []).some((t) => fold(t) === key))
+}
+
+/**
+ * Exports every note. In Vulpi, V writes the file and opens the share sheet
+ * (mobile) or saves it in the downloads folder (desktop). In a plain
+ * browser the JSON backup is downloaded; Markdown needs the native side.
+ * @param {ExportFormat} format
+ * @returns {Promise<ExportResult>}
+ */
+export async function exportNotes(format) {
+  if (isNative) return parse(await invoke('notes.export', JSON.stringify({ format })))
+  if (format !== 'json') throw new Error('export Markdown disponible dans l\'application seulement')
+  const doc = { app: 'dev.vulpi.mobilapp', version: 1, exported_at: Date.now(), notes: readLocal() }
+  const name = `mini-notes-${new Date().toISOString().slice(0, 10)}.json`
+  const url = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2) + '\n'], { type: 'application/json' }))
+  const link = Object.assign(document.createElement('a'), { href: url, download: name })
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return { path: name, shared: false }
 }
