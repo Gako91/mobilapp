@@ -1,9 +1,10 @@
 // Notes access: native V commands inside Vulpi, localStorage in a plain
 // browser (npm run dev).
-import { invoke, isBridgeAvailable } from '@vulpi-apps/api'
+import { invoke, isBridgeAvailable, listen } from '@vulpi-apps/api'
 
 /**
  * @typedef {{ id: number, title: string, content: string, created_at: number }} Note
+ * @typedef {{ action: 'added' | 'deleted', id: number, count: number }} NotesChanged
  */
 
 const STORAGE_KEY = 'mini-notes'
@@ -58,4 +59,15 @@ export async function deleteNote(id) {
     return
   }
   writeLocal(readLocal().filter((n) => n.id !== id))
+}
+
+/**
+ * Subscribes to the `notes.changed` event that V pushes after every change.
+ * Outside Vulpi there is no native side, so nothing is ever emitted.
+ * @param {(change: NotesChanged) => void} callback
+ * @returns {() => void} unsubscribe
+ */
+export function onNotesChanged(callback) {
+  if (!isNative) return () => {}
+  return listen('notes.changed', (payload) => callback(parse(payload)))
 }

@@ -42,12 +42,13 @@ fn test_delete() {
 	defer { os.rmdir_all(dir) or {} }
 	mut store := new_notes_store(dir)!
 	created := json2.decode[Note](store.add('A', 'a')!)!
-	assert handle_delete(mut store, '${created.id}')! == 'ok'
+	assert parse_note_id('"${created.id}"')! == created.id
+	store.delete(parse_note_id('${created.id}')!)!
 	assert new_notes_store(dir)!.list() == '[]'
-	if _ := handle_delete(mut store, '${created.id}') {
+	if _ := store.delete(created.id) {
 		assert false, 'deleting a missing note succeeded'
 	}
-	if _ := handle_delete(mut store, 'abc') {
+	if _ := parse_note_id('abc') {
 		assert false, 'invalid id accepted'
 	}
 }
@@ -69,4 +70,8 @@ fn test_permissions_only_grant_notes_commands() {
 	assert perms.check(command_notes_add, window_name, app_origin)
 	assert !perms.check('fs.read', window_name, app_origin)
 	assert !perms.check(command_notes_add, window_name, 'https://evil.example')
+}
+
+fn test_notes_changed_payload() {
+	assert notes_changed_payload('added', 42, 3) == '{"action":"added","id":42,"count":3}'
 }

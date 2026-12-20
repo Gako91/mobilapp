@@ -22,6 +22,9 @@ const command_notes_list = 'notes.list'
 const command_notes_add = 'notes.add'
 const command_notes_delete = 'notes.delete'
 
+// event_notes_changed is pushed from V to every window after a change.
+const event_notes_changed = 'notes.changed'
+
 // notes_key is the storage key holding the whole notes list as JSON.
 const notes_key = 'notes'
 
@@ -136,15 +139,30 @@ fn handle_add(mut store NotesStore, payload string) !string {
 	return store.add(input.title, input.content)!
 }
 
-// handle_delete decodes a `notes.delete` payload: the note id.
-fn handle_delete(mut store NotesStore, payload string) !string {
+// parse_note_id decodes a `notes.delete` payload: the note id.
+fn parse_note_id(payload string) !i64 {
 	raw := payload.trim_space().trim('"')
 	id := raw.i64()
 	if raw == '' || '${id}' != raw {
 		return error('mobilapp: invalid note id "${payload}"')
 	}
-	store.delete(id)!
-	return 'ok'
+	return id
+}
+
+// NotesChanged is the payload of the `notes.changed` event.
+struct NotesChanged {
+	action string // "added" or "deleted"
+	id     i64
+	count  int // number of notes after the change
+}
+
+// notes_changed_payload builds the JSON payload of `notes.changed`.
+fn notes_changed_payload(action string, id i64, count int) string {
+	return json2.encode(NotesChanged{
+		action: action
+		id:     id
+		count:  count
+	})
 }
 
 // data_dir returns the per-user application data directory for notes.
@@ -203,11 +221,23 @@ fn main() {
 	wb.register_command(command_notes_list, fn [store] (_msg ipc.Message) !string {
 		return store.list()
 	})
-	wb.register_command(command_notes_add, fn [mut store] (msg ipc.Message) !string {
-		return handle_add(mut store, msg.payload)!
+	wb.register_command(command_notes_add, fn [mut store, mut wb] (msg ipc.Message) !string {
+		result := handle_add(mut store, msg.payload)!
+		note := json2.decode[Note](result)!
+		// V -> JS: tell every window that the list changed. A failed emit
+		// must not fail the command, which already succeeded.
+		wb.emit_all(event_notes_changed, notes_changed_payload('added', note.id, store.notes.len)) or {
+			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
+		}
+		return result
 	})
-	wb.register_command(command_notes_delete, fn [mut store] (msg ipc.Message) !string {
-		return handle_delete(mut store, msg.payload)!
+	wb.register_command(command_notes_delete, fn [mut store, mut wb] (msg ipc.Message) !string {
+		id := parse_note_id(msg.payload)!
+		store.delete(id)!
+		wb.emit_all(event_notes_changed, notes_changed_payload('deleted', id, store.notes.len)) or {
+			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
+		}
+		return 'ok'
 	})
 
 	_ = wb.create_window('Mini Notes', 420, 840) or { panic(err) }

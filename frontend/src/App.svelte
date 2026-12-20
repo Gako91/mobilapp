@@ -8,6 +8,8 @@
   let content = $state('');
   let error = $state('');
   let saving = $state(false);
+  /** Message from the last `notes.changed` event pushed by V. */
+  let toast = $state('');
 
   /** @param {unknown} e */
   function message(e) {
@@ -19,12 +21,26 @@
     return new Date(ms).toLocaleDateString('fr-FR');
   }
 
-  onMount(async () => {
-    try {
-      notes = await api.listNotes();
-    } catch (e) {
-      error = `Impossible de charger les notes : ${message(e)}`;
-    }
+  onMount(() => {
+    api
+      .listNotes()
+      .then((list) => (notes = list))
+      .catch((e) => (error = `Impossible de charger les notes : ${message(e)}`));
+
+    // V -> JS: the backend announces every change, with the new total.
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const unsubscribe = api.onNotesChanged((change) => {
+      const verb = change.action === 'added' ? 'ajoutée' : 'supprimée';
+      toast = `Note ${verb} · ${change.count} au total`;
+      clearTimeout(timer);
+      timer = setTimeout(() => (toast = ''), 2500);
+    });
+
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+    };
   });
 
   /** @param {SubmitEvent} event */
@@ -142,6 +158,10 @@
       {/if}
     </section>
   </main>
+
+  {#if toast}
+    <div class="toast" role="status">{toast}</div>
+  {/if}
 
   <footer>
     Mini Notes · Développé avec V + Vulpi + Svelte
