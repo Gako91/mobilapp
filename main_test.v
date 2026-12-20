@@ -2,6 +2,7 @@ module main
 
 import json2
 import os
+import vulpi.plugins.storage
 
 fn temp_dir(name string) string {
 	dir := os.join_path(os.temp_dir(), 'mobilapp_test_${name}_${os.getpid()}')
@@ -74,4 +75,37 @@ fn test_permissions_only_grant_notes_commands() {
 
 fn test_notes_changed_payload() {
 	assert notes_changed_payload('added', 42, 3) == '{"action":"added","id":42,"count":3}'
+}
+
+fn test_persist_is_atomic_and_keeps_storage_format() {
+	dir := temp_dir('atomic')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	store.add('Un', 'a')!
+	store.add('Deux', 'b')! // second write replaces an existing file
+	// Same format as storage.set: storage.get decodes it.
+	saved := storage.new_store(dir)!.get(notes_key)!
+	assert json2.decode[[]Note](saved)!.len == 2
+	// Only notes.json is left: no temporary file behind.
+	assert os.ls(dir)! == ['notes.json']
+	$if !windows {
+		assert os.inode(os.join_path(dir, 'notes.json')).bitmask() & 0o777 == 0o600
+	}
+}
+
+fn test_reads_notes_written_by_storage_set() {
+	dir := temp_dir('compat')
+	defer { os.rmdir_all(dir) or {} }
+	// Notes saved by earlier app versions, through storage.set.
+	old := json2.encode([Note{
+		id:         1
+		title:      'Ancienne'
+		content:    'x'
+		created_at: 1
+	}])
+	storage.new_store(dir)!.set(notes_key, old)!
+	mut store := new_notes_store(dir)!
+	store.add('Nouvelle', 'y')!
+	notes := json2.decode[[]Note](new_notes_store(dir)!.list())!
+	assert notes.map(it.title) == ['Nouvelle', 'Ancienne']
 }

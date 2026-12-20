@@ -28,6 +28,9 @@ const event_notes_changed = 'notes.changed'
 // notes_key is the storage key holding the whole notes list as JSON.
 const notes_key = 'notes'
 
+// notes_file_mode keeps the notes file readable by the current user only.
+const notes_file_mode = u32(0o600)
+
 const max_title_len = 80
 const max_content_len = 10000
 
@@ -70,8 +73,15 @@ pub fn new_notes_store(data_dir string) !&NotesStore {
 	return store
 }
 
+// persist replaces the saved notes atomically: the data goes to a
+// temporary file that is fsynced and then renamed over notes.json, so a
+// crash mid-write leaves either the old or the new list, never a
+// truncated file. The on-disk format is the one `storage.set` writes,
+// so `storage.get` (and older app versions) still read it.
 fn (mut s NotesStore) persist() ! {
-	s.backing.set(notes_key, json2.encode(s.notes))!
+	name := storage.file_name(notes_key)!
+	data := storage.encode_json_string(json2.encode(s.notes))
+	s.backing.scoped.write_bytes_atomic(name, data.bytes(), notes_file_mode)!
 }
 
 // list returns all notes as a JSON array, newest first.
