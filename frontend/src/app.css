@@ -1,0 +1,217 @@
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+:root {
+  font-family: 'Inter', sans-serif;
+  color: #e8edf5;
+  background: #101827;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+button, input, textarea {
+  font: inherit;
+}
+
+.app {
+  width: min(100%, 650px);
+  margin: auto;
+  padding: 28px 22px 20px;
+}
+
+.header, .brand, .note-top, .section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.logo {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: #647cf6;
+  font-size: 23px;
+  font-weight: 800;
+}
+
+h1, h2, h3, h4, p {
+  margin-top: 0;
+}
+
+h1 {
+  font-size: 18px;
+  margin-bottom: 4px;
+}
+
+.brand p, .welcome p, .note-count,
+.section-heading span, .date {
+  color: #91a0b7;
+  font-size: 12px;
+  margin-bottom: 0;
+}
+
+.note-count {
+  background: #202d42;
+  padding: 8px 12px;
+  border-radius: 20px;
+}
+
+.welcome {
+  margin: 48px 0 30px;
+}
+
+.eyebrow {
+  color: #8295ff !important;
+  font-size: 11px !important;
+  font-weight: 700;
+  letter-spacing: 2px;
+  margin-bottom: 12px !important;
+}
+
+.welcome h2 {
+  font-size: 30px;
+  margin-bottom: 10px;
+}
+
+.welcome > p:last-child {
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.editor, .note-card {
+  background: #1a2639;
+  border: 1px solid #29384e;
+  border-radius: 16px;
+  padding: 20px;
+}
+
+.editor h3, .section-heading h3 {
+  font-size: 15px;
+}
+
+form {
+  display: grid;
+  gap: 12px;
+}
+
+input, textarea {
+  width: 100%;
+  border: 1px solid #34445c;
+  background: #111c2d;
+  color: #fff;
+  border-radius: 10px;
+  padding: 13px;
+  outline: none;
+}
+
+input:focus, textarea:focus {
+  border-color: #8295ff;
+}
+
+textarea {
+  resize: vertical;
+  line-height: 1.6;
+}
+
+input::placeholder, textarea::placeholder {
+  color: #75849b;
+}
+
+form button {
+  background: #647cf6;
+  color: white;
+  border: 0;
+  border-radius: 10px;
+  padding: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.notes-section {
+  margin-top: 35px;
+}
+
+.notes-list {
+  display: grid;
+  gap: 12px;
+}
+
+.note-card h4 {
+  font-size: 15px;
+  margin: 0;
+}
+
+.note-card p {
+  color: #b3bfd0;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+
+.delete {
+  border: 0;
+  background: #29384e;
+  color: #ff9292;
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  font-size: 21px;
+  cursor: pointer;
+}
+
+.empty {
+  text-align: center;
+  padding: 35px 15px;
+  color: #91a0b7;
+}
+
+.empty-icon {
+  font-size: 35px;
+  color: #8295ff;
+}
+
+.empty h3 {
+  color: #e8edf5;
+  font-size: 15px;
+  margin: 15px 0 8px;
+}
+
+.empty p {
+  font-size: 13px;
+}
+
+footer {
+  text-align: center;
+  color: #718098;
+  font-size: 11px;
+  padding: 35px 0 15px;
+}
+
+@media (max-width: 400px) {
+  .app {
+    padding: 22px 15px;
+  }
+
+  .welcome h2 {
+    font-size: 26px;
+  }
+}

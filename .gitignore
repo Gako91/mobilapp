@@ -1,0 +1,33 @@
+# Binaries for programs and plugins
+main
+mobilapp
+*.exe
+*.exe~
+*.so
+*.dylib
+*.dll
+
+# Ignore binary output folders
+bin/
+
+# Ignore common editor/system specific metadata
+.DS_Store
+.idea/
+.vscode/
+*.iml
+
+# ENV
+.env
+
+# Local databases
+*.db
+
+# Build output (binaries, APKs, signing keystores)
+target/
+
+# Frontend dependencies and build output
+node_modules/
+frontend/dist/
+
+# Modules installed with `v install --local` land beside this file, one
+# directory per module. Add them here if they should stay out of the repo.
