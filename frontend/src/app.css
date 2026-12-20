@@ -167,15 +167,44 @@ form button {
   margin: 12px 0;
 }
 
-.delete {
+.note-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.icon {
   border: 0;
   background: #29384e;
-  color: #ff9292;
   border-radius: 8px;
   width: 30px;
   height: 30px;
-  font-size: 21px;
   cursor: pointer;
+}
+
+.delete {
+  color: #ff9292;
+  font-size: 21px;
+}
+
+.edit {
+  color: #a9b6ff;
+  font-size: 16px;
+}
+
+.search {
+  margin-bottom: 14px;
+}
+
+.edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+form button.secondary {
+  background: #29384e;
+  color: #d4dcea;
 }
 
 .empty {
@@ -234,4 +263,17 @@ footer {
   font-size: 14px;
   box-shadow: 0 6px 20px rgb(0 0 0 / 25%);
   z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  white-space: nowrap;
+}
+
+.toast button {
+  border: 0;
+  background: none;
+  color: #a9b6ff;
+  font-weight: 700;
+  padding: 2px 0;
+  cursor: pointer;
 }

@@ -109,3 +109,73 @@ fn test_reads_notes_written_by_storage_set() {
 	notes := json2.decode[[]Note](new_notes_store(dir)!.list())!
 	assert notes.map(it.title) == ['Nouvelle', 'Ancienne']
 }
+
+fn test_update_keeps_place_and_dates() {
+	dir := temp_dir('update')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	first := json2.decode[Note](store.add('Un', 'a')!)!
+	store.add('Deux', 'b')!
+	assert first.updated_at == 0
+	edited := json2.decode[Note](handle_update(mut store,
+		'{"id":${first.id},"title":"  Un bis ","content":"a modifié"}')!)!
+	assert edited.id == first.id && edited.created_at == first.created_at
+	assert edited.title == 'Un bis' && edited.content == 'a modifié'
+	assert edited.updated_at >= first.created_at
+	notes := json2.decode[[]Note](new_notes_store(dir)!.list())!
+	assert notes.map(it.title) == ['Deux', 'Un bis'] // place kept, persisted
+}
+
+fn test_update_rejects_invalid_input_and_keeps_note() {
+	dir := temp_dir('update_invalid')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	note := json2.decode[Note](store.add('Un', 'a')!)!
+	if _ := store.update(note.id, ' ', 'x') {
+		assert false, 'empty title accepted'
+	}
+	if _ := store.update(note.id + 1, 'T', 'x') {
+		assert false, 'missing note updated'
+	}
+	if _ := handle_update(mut store, 'nope') {
+		assert false, 'invalid payload accepted'
+	}
+	assert json2.decode[[]Note](store.list())![0] == note
+}
+
+fn test_restore_undoes_delete_in_place() {
+	dir := temp_dir('restore')
+	defer { os.rmdir_all(dir) or {} }
+	mut store := new_notes_store(dir)!
+	for t in ['Un', 'Deux', 'Trois'] {
+		store.add(t, 'x')!
+	}
+	middle := json2.decode[[]Note](store.list())![1]
+	store.delete(middle.id)!
+	restored := json2.decode[Note](handle_restore(mut store, json2.encode(middle))!)!
+	assert restored == middle // same id and dates
+	notes := json2.decode[[]Note](new_notes_store(dir)!.list())!
+	assert notes.map(it.title) == ['Trois', 'Deux', 'Un']
+	// Restoring twice would duplicate the id.
+	if _ := store.restore(middle) {
+		assert false, 'duplicate id restored'
+	}
+	if _ := handle_restore(mut store, '{"id":0,"title":"T","content":"c","created_at":1}') {
+		assert false, 'invalid note restored'
+	}
+}
+
+fn test_reads_notes_saved_without_updated_at() {
+	dir := temp_dir('no_updated_at')
+	defer { os.rmdir_all(dir) or {} }
+	storage.new_store(dir)!.set(notes_key, '[{"id":1,"title":"T","content":"c","created_at":1}]')!
+	notes := json2.decode[[]Note](new_notes_store(dir)!.list())!
+	assert notes.len == 1 && notes[0].updated_at == 0
+}
+
+fn test_permissions_grant_every_notes_command() {
+	perms := app_permissions()
+	for cmd in notes_commands {
+		assert perms.check(cmd, window_name, app_origin)
+	}
+}

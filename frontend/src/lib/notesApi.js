@@ -3,11 +3,24 @@
 import { invoke, isBridgeAvailable, listen } from '@vulpi-apps/api'
 
 /**
- * @typedef {{ id: number, title: string, content: string, created_at: number }} Note
- * @typedef {{ action: 'added' | 'deleted', id: number, count: number }} NotesChanged
+ * @typedef {{ id: number, title: string, content: string, created_at: number, updated_at: number }} Note
+ * @typedef {{ action: 'added' | 'updated' | 'deleted' | 'restored', id: number, count: number }} NotesChanged
  */
 
 const STORAGE_KEY = 'mini-notes'
+
+/** Listeners of the local stand-in for `notes.changed` (browser only). */
+const localListeners = new Set()
+
+/**
+ * Outside Vulpi, plays the part of V: announces a change to the listeners.
+ * @param {NotesChanged['action']} action
+ * @param {number} id
+ * @param {number} count
+ */
+function emitLocal(action, id, count) {
+  for (const listener of localListeners) listener({ action, id, count })
+}
 
 /** @param {unknown} raw */
 function parse(raw) {
@@ -47,9 +60,63 @@ export async function addNote(title, content) {
   }
   const notes = readLocal()
   const now = Date.now()
-  const note = { id: Math.max(now, (notes[0]?.id ?? 0) + 1), title, content, created_at: now }
+  const note = {
+    id: Math.max(now, (notes[0]?.id ?? 0) + 1),
+    title,
+    content,
+    created_at: now,
+    updated_at: 0,
+  }
   writeLocal([note, ...notes])
+  emitLocal('added', note.id, notes.length + 1)
   return note
+}
+
+/**
+ * Replaces a note's title and content.
+ * @param {number} id
+ * @param {string} title
+ * @param {string} content
+ * @returns {Promise<Note>}
+ */
+export async function updateNote(id, title, content) {
+  if (isNative) {
+    return parse(await invoke('notes.update', JSON.stringify({ id, title, content })))
+  }
+  const notes = readLocal()
+  const idx = notes.findIndex((n) => n.id === id)
+  if (idx < 0) throw new Error(`no note with id ${id}`)
+  const note = { ...notes[idx], title, content, updated_at: Date.now() }
+  notes[idx] = note
+  writeLocal(notes)
+  emitLocal('updated', id, notes.length)
+  return note
+}
+
+/**
+ * Puts back a deleted note, with its id and dates (undo of a deletion).
+ * @param {Note} note
+ * @returns {Promise<Note>}
+ */
+export async function restoreNote(note) {
+  if (isNative) return parse(await invoke('notes.restore', JSON.stringify(note)))
+  const notes = readLocal()
+  if (notes.some((n) => n.id === note.id)) throw new Error(`a note with id ${note.id} already exists`)
+  const merged = insertNewestFirst(notes, note)
+  writeLocal(merged)
+  emitLocal('restored', note.id, merged.length)
+  return note
+}
+
+/**
+ * Returns a copy of `notes` (newest first) with `note` at its place.
+ * @param {Note[]} notes
+ * @param {Note} note
+ * @returns {Note[]}
+ */
+export function insertNewestFirst(notes, note) {
+  const idx = notes.findIndex((n) => n.id < note.id)
+  return idx < 0 ? [...notes, note] : [...notes.slice(0, idx), note, ...notes.slice(idx)]
 }
 
 /** @param {number} id */
@@ -58,16 +125,45 @@ export async function deleteNote(id) {
     await invoke('notes.delete', String(id))
     return
   }
-  writeLocal(readLocal().filter((n) => n.id !== id))
+  const notes = readLocal().filter((n) => n.id !== id)
+  writeLocal(notes)
+  emitLocal('deleted', id, notes.length)
 }
 
 /**
  * Subscribes to the `notes.changed` event that V pushes after every change.
- * Outside Vulpi there is no native side, so nothing is ever emitted.
+ * Outside Vulpi, the localStorage functions above emit it instead.
  * @param {(change: NotesChanged) => void} callback
  * @returns {() => void} unsubscribe
  */
 export function onNotesChanged(callback) {
-  if (!isNative) return () => {}
+  if (!isNative) {
+    localListeners.add(callback)
+    return () => localListeners.delete(callback)
+  }
   return listen('notes.changed', (payload) => callback(parse(payload)))
+}
+
+/**
+ * Lowercases text and strips accents, so that "ete" finds "Été".
+ * @param {string} text
+ */
+function fold(text) {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+}
+
+/**
+ * Keeps the notes whose title or content contains every word of `query`,
+ * ignoring case and accents.
+ * @param {Note[]} notes
+ * @param {string} query
+ * @returns {Note[]}
+ */
+export function searchNotes(notes, query) {
+  const words = fold(query).split(/\s+/).filter(Boolean)
+  if (words.length === 0) return notes
+  return notes.filter((note) => {
+    const text = fold(`${note.title}\n${note.content}`)
+    return words.every((word) => text.includes(word))
+  })
 }

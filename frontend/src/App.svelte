@@ -1,15 +1,43 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import * as api from './lib/notesApi.js';
 
-  /** @type {import('./lib/notesApi.js').Note[]} */
+  /** @typedef {import('./lib/notesApi.js').Note} Note */
+
+  /** @type {Note[]} */
   let notes = $state([]);
   let title = $state('');
   let content = $state('');
   let error = $state('');
   let saving = $state(false);
-  /** Message from the last `notes.changed` event pushed by V. */
-  let toast = $state('');
+
+  let query = $state('');
+  let visible = $derived(api.searchNotes(notes, query));
+
+  /** Id of the note being edited, or null. */
+  let editingId = $state(/** @type {number | null} */ (null));
+  let editTitle = $state('');
+  let editContent = $state('');
+  let editError = $state('');
+  let editSaving = $state(false);
+
+  /**
+   * Message from the last `notes.changed` event pushed by V. After a
+   * deletion it carries the deleted note, so that it can be put back.
+   * @type {{ text: string, undo?: Note } | null}
+   */
+  let toast = $state(null);
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let toastTimer;
+  /** Notes being deleted, by id, until their `deleted` event arrives. */
+  const deleting = new Map();
+
+  const verbs = {
+    added: 'ajoutée',
+    updated: 'modifiée',
+    deleted: 'supprimée',
+    restored: 'restaurée',
+  };
 
   /** @param {unknown} e */
   function message(e) {
@@ -21,6 +49,17 @@
     return new Date(ms).toLocaleDateString('fr-FR');
   }
 
+  /**
+   * @param {string} text
+   * @param {Note} [undo]
+   */
+  function showToast(text, undo) {
+    toast = { text, undo };
+    clearTimeout(toastTimer);
+    // Leave time to reach the "Annuler" button.
+    toastTimer = setTimeout(() => (toast = null), undo ? 6000 : 2500);
+  }
+
   onMount(() => {
     api
       .listNotes()
@@ -28,18 +67,15 @@
       .catch((e) => (error = `Impossible de charger les notes : ${message(e)}`));
 
     // V -> JS: the backend announces every change, with the new total.
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let timer;
     const unsubscribe = api.onNotesChanged((change) => {
-      const verb = change.action === 'added' ? 'ajoutée' : 'supprimée';
-      toast = `Note ${verb} · ${change.count} au total`;
-      clearTimeout(timer);
-      timer = setTimeout(() => (toast = ''), 2500);
+      const undo = change.action === 'deleted' ? deleting.get(change.id) : undefined;
+      deleting.delete(change.id);
+      showToast(`Note ${verbs[change.action]} · ${change.count} au total`, undo);
     });
 
     return () => {
       unsubscribe();
-      clearTimeout(timer);
+      clearTimeout(toastTimer);
     };
   });
 
@@ -62,15 +98,72 @@
     }
   }
 
-  /** @param {number} id */
-  async function deleteNote(id) {
+  /** @param {Note} note */
+  async function deleteNote(note) {
     error = '';
+    // Before invoking: the `deleted` event may arrive before the reply.
+    deleting.set(note.id, note);
     try {
-      await api.deleteNote(id);
-      notes = notes.filter((note) => note.id !== id);
+      await api.deleteNote(note.id);
+      notes = notes.filter((n) => n.id !== note.id);
+      if (editingId === note.id) editingId = null;
     } catch (e) {
+      deleting.delete(note.id);
       error = `Impossible de supprimer la note : ${message(e)}`;
     }
+  }
+
+  async function undoDelete() {
+    const note = toast?.undo;
+    if (!note) return;
+    toast = null;
+    clearTimeout(toastTimer);
+    error = '';
+    try {
+      const restored = await api.restoreNote(note);
+      notes = api.insertNewestFirst(notes, restored);
+    } catch (e) {
+      error = `Impossible de restaurer la note : ${message(e)}`;
+    }
+  }
+
+  /** @param {Note} note */
+  async function startEdit(note) {
+    editingId = note.id;
+    editTitle = note.title;
+    editContent = note.content;
+    editError = '';
+    await tick();
+    document.getElementById(`edit-title-${note.id}`)?.focus();
+  }
+
+  function cancelEdit() {
+    editingId = null;
+    editError = '';
+  }
+
+  /** @param {SubmitEvent} event */
+  async function saveEdit(event) {
+    event.preventDefault();
+    const id = editingId;
+    if (id === null || !editTitle.trim() || !editContent.trim() || editSaving) return;
+
+    editSaving = true;
+    editError = '';
+    try {
+      const updated = await api.updateNote(id, editTitle.trim(), editContent.trim());
+      notes = notes.map((n) => (n.id === id ? updated : n));
+      editingId = null;
+    } catch (e) {
+      editError = `Impossible de modifier la note : ${message(e)}`;
+    } finally {
+      editSaving = false;
+    }
+  }
+
+  /** @param {KeyboardEvent} event */
+  function editKeydown(event) {
+    if (event.key === 'Escape') cancelEdit();
   }
 </script>
 
@@ -128,8 +221,20 @@
     <section class="notes-section">
       <div class="section-heading">
         <h3>Mes notes</h3>
-        <span>{notes.length} éléments</span>
+        <span>
+          {query.trim() ? `${visible.length} / ${notes.length}` : notes.length} éléments
+        </span>
       </div>
+
+      {#if notes.length > 0}
+        <input
+          class="search"
+          type="search"
+          bind:value={query}
+          placeholder="Rechercher dans les notes"
+          aria-label="Rechercher dans les notes"
+        />
+      {/if}
 
       {#if notes.length === 0}
         <div class="empty">
@@ -137,21 +242,67 @@
           <h3>Aucune note pour le moment</h3>
           <p>Commence par créer ta première note.</p>
         </div>
+      {:else if visible.length === 0}
+        <div class="empty">
+          <span class="empty-icon">⌕</span>
+          <h3>Aucun résultat</h3>
+          <p>Aucune note ne contient « {query.trim()} ».</p>
+        </div>
       {:else}
         <div class="notes-list">
-          {#each notes as note (note.id)}
+          {#each visible as note (note.id)}
             <article class="note-card">
-              <div class="note-top">
-                <h4>{note.title}</h4>
-                <button
-                  class="delete"
-                  type="button"
-                  aria-label="Supprimer la note"
-                  onclick={() => deleteNote(note.id)}
-                >×</button>
-              </div>
-              <p>{note.content}</p>
-              <span class="date">{formatDate(note.created_at)}</span>
+              {#if editingId === note.id}
+                <form class="edit-form" onsubmit={saveEdit}>
+                  <input
+                    id="edit-title-{note.id}"
+                    bind:value={editTitle}
+                    aria-label="Titre"
+                    maxlength="80"
+                    required
+                    onkeydown={editKeydown}
+                  />
+                  <textarea
+                    bind:value={editContent}
+                    aria-label="Contenu"
+                    rows="4"
+                    required
+                    onkeydown={editKeydown}
+                  ></textarea>
+
+                  {#if editError}
+                    <p class="error" role="alert">{editError}</p>
+                  {/if}
+
+                  <div class="edit-actions">
+                    <button type="button" class="secondary" onclick={cancelEdit}>Annuler</button>
+                    <button type="submit" disabled={editSaving}>Enregistrer</button>
+                  </div>
+                </form>
+              {:else}
+                <div class="note-top">
+                  <h4>{note.title}</h4>
+                  <div class="note-actions">
+                    <button
+                      class="icon edit"
+                      type="button"
+                      aria-label="Modifier la note"
+                      onclick={() => startEdit(note)}
+                    >✎</button>
+                    <button
+                      class="icon delete"
+                      type="button"
+                      aria-label="Supprimer la note"
+                      onclick={() => deleteNote(note)}
+                    >×</button>
+                  </div>
+                </div>
+                <p>{note.content}</p>
+                <span class="date">
+                  {formatDate(note.created_at)}
+                  {#if note.updated_at}· modifiée le {formatDate(note.updated_at)}{/if}
+                </span>
+              {/if}
             </article>
           {/each}
         </div>
@@ -160,7 +311,12 @@
   </main>
 
   {#if toast}
-    <div class="toast" role="status">{toast}</div>
+    <div class="toast" role="status">
+      <span>{toast.text}</span>
+      {#if toast.undo}
+        <button type="button" onclick={undoDelete}>Annuler</button>
+      {/if}
+    </div>
   {/if}
 
   <footer>

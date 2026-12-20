@@ -21,6 +21,11 @@ const app_origin = 'vulpi://app'
 const command_notes_list = 'notes.list'
 const command_notes_add = 'notes.add'
 const command_notes_delete = 'notes.delete'
+const command_notes_update = 'notes.update'
+const command_notes_restore = 'notes.restore'
+
+const notes_commands = [command_notes_list, command_notes_add, command_notes_delete,
+	command_notes_update, command_notes_restore]
 
 // event_notes_changed is pushed from V to every window after a change.
 const event_notes_changed = 'notes.changed'
@@ -41,10 +46,18 @@ pub:
 	title      string
 	content    string
 	created_at i64 // Unix time in milliseconds
+	updated_at i64 // Unix time in milliseconds; 0 if never edited
 }
 
 // NoteInput is the payload of `notes.add`.
 struct NoteInput {
+	title   string
+	content string
+}
+
+// NoteUpdate is the payload of `notes.update`.
+struct NoteUpdate {
+	id      i64
 	title   string
 	content string
 }
@@ -89,8 +102,8 @@ pub fn (s &NotesStore) list() string {
 	return json2.encode(s.notes)
 }
 
-// add validates and saves a note, and returns it as JSON.
-pub fn (mut s NotesStore) add(title string, content string) !string {
+// clean_fields trims a note's title and content and checks their length.
+fn clean_fields(title string, content string) !(string, string) {
 	t := title.trim_space()
 	c := content.trim_space()
 	if t == '' || c == '' {
@@ -102,6 +115,12 @@ pub fn (mut s NotesStore) add(title string, content string) !string {
 	if c.runes().len > max_content_len {
 		return error('mobilapp: content is longer than ${max_content_len} characters')
 	}
+	return t, c
+}
+
+// add validates and saves a note, and returns it as JSON.
+pub fn (mut s NotesStore) add(title string, content string) !string {
+	t, c := clean_fields(title, content)!
 	mut id := time.now().unix_milli()
 	// Keep ids unique even when two notes are added in the same millisecond.
 	if s.notes.len > 0 && id <= s.notes[0].id {
@@ -132,6 +151,54 @@ pub fn (mut s NotesStore) delete(id i64) ! {
 	}
 }
 
+// update replaces the title and content of the note with `id`, keeps its
+// place in the list, and returns the edited note as JSON.
+pub fn (mut s NotesStore) update(id i64, title string, content string) !string {
+	idx := s.notes.index_by_id(id) or { return error('mobilapp: no note with id ${id}') }
+	t, c := clean_fields(title, content)!
+	old := s.notes[idx]
+	edited := Note{
+		...old
+		title:      t
+		content:    c
+		updated_at: time.now().unix_milli()
+	}
+	s.notes[idx] = edited
+	s.persist() or {
+		s.notes[idx] = old
+		return err
+	}
+	return json2.encode(edited)
+}
+
+// restore puts back a deleted note with its original id and dates (to undo
+// a deletion), at its place in the newest-first order, and returns it as
+// JSON. It refuses a note whose id is already used.
+pub fn (mut s NotesStore) restore(note Note) !string {
+	if note.id <= 0 || note.created_at <= 0 || note.updated_at < 0 {
+		return error('mobilapp: invalid note to restore')
+	}
+	if _ := s.notes.index_by_id(note.id) {
+		return error('mobilapp: a note with id ${note.id} already exists')
+	}
+	t, c := clean_fields(note.title, note.content)!
+	restored := Note{
+		...note
+		title:   t
+		content: c
+	}
+	mut idx := 0
+	for idx < s.notes.len && s.notes[idx].id > restored.id {
+		idx++
+	}
+	s.notes.insert(idx, restored)
+	s.persist() or {
+		s.notes.delete(idx)
+		return err
+	}
+	return json2.encode(restored)
+}
+
 fn (notes []Note) index_by_id(id i64) ?int {
 	for i, n in notes {
 		if n.id == id {
@@ -149,6 +216,24 @@ fn handle_add(mut store NotesStore, payload string) !string {
 	return store.add(input.title, input.content)!
 }
 
+// handle_update decodes a `notes.update` payload:
+// {"id": 1, "title": "...", "content": "..."}.
+fn handle_update(mut store NotesStore, payload string) !string {
+	input := json2.decode[NoteUpdate](payload) or {
+		return error('mobilapp: invalid notes.update payload')
+	}
+	return store.update(input.id, input.title, input.content)!
+}
+
+// handle_restore decodes a `notes.restore` payload: a whole note, as
+// `notes.list` returned it.
+fn handle_restore(mut store NotesStore, payload string) !string {
+	note := json2.decode[Note](payload) or {
+		return error('mobilapp: invalid notes.restore payload')
+	}
+	return store.restore(note)!
+}
+
 // parse_note_id decodes a `notes.delete` payload: the note id.
 fn parse_note_id(payload string) !i64 {
 	raw := payload.trim_space().trim('"')
@@ -161,7 +246,7 @@ fn parse_note_id(payload string) !i64 {
 
 // NotesChanged is the payload of the `notes.changed` event.
 struct NotesChanged {
-	action string // "added" or "deleted"
+	action string // "added", "updated", "deleted" or "restored"
 	id     i64
 	count  int // number of notes after the change
 }
@@ -185,7 +270,7 @@ fn data_dir() string {
 // app_permissions grants exactly the notes commands to the app window.
 fn app_permissions() capabilities.PermissionSet {
 	mut perms := capabilities.new_permission_set()
-	for cmd in [command_notes_list, command_notes_add, command_notes_delete] {
+	for cmd in notes_commands {
 		perms.grant(capabilities.Capability{
 			window:  window_name
 			command: cmd
@@ -237,6 +322,22 @@ fn main() {
 		// V -> JS: tell every window that the list changed. A failed emit
 		// must not fail the command, which already succeeded.
 		wb.emit_all(event_notes_changed, notes_changed_payload('added', note.id, store.notes.len)) or {
+			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
+		}
+		return result
+	})
+	wb.register_command(command_notes_update, fn [mut store, mut wb] (msg ipc.Message) !string {
+		result := handle_update(mut store, msg.payload)!
+		note := json2.decode[Note](result)!
+		wb.emit_all(event_notes_changed, notes_changed_payload('updated', note.id, store.notes.len)) or {
+			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
+		}
+		return result
+	})
+	wb.register_command(command_notes_restore, fn [mut store, mut wb] (msg ipc.Message) !string {
+		result := handle_restore(mut store, msg.payload)!
+		note := json2.decode[Note](result)!
+		wb.emit_all(event_notes_changed, notes_changed_payload('restored', note.id, store.notes.len)) or {
 			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
 		}
 		return result
