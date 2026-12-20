@@ -251,5 +251,7 @@ fn main() {
 	})
 
 	_ = wb.create_window('Mini Notes', 420, 840) or { panic(err) }
+	// After create_window, which installs Vulpi's own lifecycle handler.
+	install_lifecycle_handler(mut wb)
 	wb.run() or { panic(err) }
 }
