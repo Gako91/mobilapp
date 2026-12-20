@@ -179,3 +179,28 @@ fn test_permissions_grant_every_notes_command() {
 		assert perms.check(cmd, window_name, app_origin)
 	}
 }
+
+// Every file the built frontend loads must be embedded, or the WebView
+// gets a 404 for it (a missing font would silently fall back).
+fn test_frontend_assets_cover_every_reference() {
+	assets := frontend_assets()
+	dist := os.join_path(os.dir(@FILE), 'frontend', 'dist')
+	html := os.read_file(os.join_path(dist, 'index.html'))!
+	css := os.read_file(os.join_path(dist, 'assets', 'style.css'))!
+	mut refs := []string{}
+	for attr in ['src="', 'href="'] {
+		for part in html.split(attr)[1..] {
+			refs << part.all_before('"')
+		}
+	}
+	for part in css.split('url(')[1..] {
+		refs << part.all_before(')').trim('\'"')
+	}
+	assert refs.any(it.ends_with('.woff2'))
+	for r in refs {
+		if r.contains('://') || r.starts_with('data:') {
+			continue
+		}
+		assert r.trim_left('./') in assets, 'not embedded: ${r}'
+	}
+}

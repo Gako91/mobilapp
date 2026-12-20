@@ -283,10 +283,13 @@ fn app_permissions() capabilities.PermissionSet {
 // frontend_assets embeds the Vite build output (frontend/dist).
 fn frontend_assets() map[string][]u8 {
 	return {
-		'index.html':       $embed_file('frontend/dist/index.html').to_bytes()
-		'assets/app.js':    $embed_file('frontend/dist/assets/app.js').to_bytes()
-		'assets/style.css': $embed_file('frontend/dist/assets/style.css').to_bytes()
-		'favicon.svg':      $embed_file('frontend/dist/favicon.svg').to_bytes()
+		'index.html':                               $embed_file('frontend/dist/index.html').to_bytes()
+		'assets/app.js':                            $embed_file('frontend/dist/assets/app.js').to_bytes()
+		'assets/style.css':                         $embed_file('frontend/dist/assets/style.css').to_bytes()
+		'favicon.svg':                              $embed_file('frontend/dist/favicon.svg').to_bytes()
+		// Inter font, Latin subsets (see frontend/src/app.css).
+		'assets/inter-latin-wght-normal.woff2':     $embed_file('frontend/dist/assets/inter-latin-wght-normal.woff2').to_bytes()
+		'assets/inter-latin-ext-wght-normal.woff2': $embed_file('frontend/dist/assets/inter-latin-ext-wght-normal.woff2').to_bytes()
 	}
 }
 
