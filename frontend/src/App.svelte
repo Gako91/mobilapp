@@ -5,8 +5,30 @@
   import { cubicOut } from 'svelte/easing';
   import * as api from './lib/notesApi.js';
   import Icon from './lib/Icon.svelte';
+  import Converter from './lib/Converter.svelte';
 
   /** @typedef {import('./lib/notesApi.js').Note} Note */
+
+  /** Tab on screen. Notes state lives here, so it survives a change of tab. */
+  let view = $state(/** @type {'notes' | 'converter'} */ ('notes'));
+
+  /** @param {'notes' | 'converter'} next */
+  function showView(next) {
+    if (view === next) return;
+    view = next;
+    window.scrollTo(0, 0);
+  }
+
+  /** The on-screen keyboard covers the page: only the visual viewport shrinks. */
+  let keyboardOpen = $state(false);
+
+  onMount(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const update = () => (keyboardOpen = window.innerHeight - viewport.height > 150);
+    viewport.addEventListener('resize', update);
+    return () => viewport.removeEventListener('resize', update);
+  });
 
   /** @type {Note[]} */
   let notes = $state([]);
@@ -293,7 +315,7 @@
   <span></span><span></span><span></span>
 </div>
 
-<div class="app">
+<div class={['app', { 'keyboard-open': keyboardOpen }]}>
   <header class="header">
     <div class="brand">
       <div class="logo" aria-hidden="true"><Icon name="note" size={20} /></div>
@@ -305,6 +327,9 @@
   </header>
 
   <main>
+    {#if view === 'converter'}
+      <Converter />
+    {:else}
     <section class="welcome">
       <p class="eyebrow">{greeting} · {today}</p>
       <h2>Capture tes <span class="gradient-text">idées.</span></h2>
@@ -320,8 +345,7 @@
     </section>
 
     <section
-      class="editor"
-      class:open={composerOpen}
+      class={['editor', { open: composerOpen }]}
       onfocusin={() => (composerFocused = true)}
       onfocusout={composerFocusOut}
     >
@@ -498,6 +522,7 @@
         {/if}
       </section>
     {/if}
+    {/if}
   </main>
 
   {#if toast}
@@ -508,6 +533,19 @@
       {/if}
     </div>
   {/if}
+
+  <nav class="dock" aria-label="Navigation principale">
+    <button
+      type="button"
+      aria-current={view === 'notes' ? 'page' : undefined}
+      onclick={() => showView('notes')}
+    ><Icon name="note" size={20} />Notes</button>
+    <button
+      type="button"
+      aria-current={view === 'converter' ? 'page' : undefined}
+      onclick={() => showView('converter')}
+    ><Icon name="coins" size={20} />Devises</button>
+  </nav>
 
   <footer>
     Mini Notes · Développé avec V + Vulpi + Svelte

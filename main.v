@@ -35,8 +35,8 @@ const event_notes_changed = 'notes.changed'
 // notes_key is the storage key holding the whole notes list as JSON.
 const notes_key = 'notes'
 
-// notes_file_mode keeps the notes file readable by the current user only.
-const notes_file_mode = u32(0o600)
+// data_file_mode keeps saved files readable by the current user only.
+const data_file_mode = u32(0o600)
 
 const max_title_len = 80
 const max_content_len = 10000
@@ -100,15 +100,19 @@ pub fn new_notes_store(data_dir string) !&NotesStore {
 	return store
 }
 
-// persist replaces the saved notes atomically: the data goes to a
-// temporary file that is fsynced and then renamed over notes.json, so a
-// crash mid-write leaves either the old or the new list, never a
-// truncated file. The on-disk format is the one `storage.set` writes,
-// so `storage.get` (and older app versions) still read it.
+// write_json_atomic replaces the value of `key` atomically: the data goes
+// to a temporary file that is fsynced and then renamed over <key>.json, so
+// a crash mid-write leaves either the old or the new value, never a
+// truncated file. The on-disk format is the one `storage.set` writes, so
+// `storage.get` (and older app versions) still read it.
+fn write_json_atomic(mut store storage.Store, key string, json string) ! {
+	name := storage.file_name(key)!
+	data := storage.encode_json_string(json)
+	store.scoped.write_bytes_atomic(name, data.bytes(), data_file_mode)!
+}
+
 fn (mut s NotesStore) persist() ! {
-	name := storage.file_name(notes_key)!
-	data := storage.encode_json_string(json2.encode(s.notes))
-	s.backing.scoped.write_bytes_atomic(name, data.bytes(), notes_file_mode)!
+	write_json_atomic(mut s.backing, notes_key, json2.encode(s.notes))!
 }
 
 // list returns all notes as a JSON array, newest first.
@@ -337,17 +341,20 @@ fn notes_changed_payload(action string, id i64, count int) string {
 	})
 }
 
-// data_dir returns the per-user application data directory for notes.
-fn data_dir() string {
+// data_dir returns the per-user directory for one kind of application data
+// ('notes', 'rates').
+fn data_dir(kind string) string {
 	base := osinfo.standard_dirs().data_dir
 	root := if base != '' { base } else { os.temp_dir() }
-	return os.join_path(root, 'mobilapp', 'notes')
+	return os.join_path(root, 'mobilapp', kind)
 }
 
-// app_permissions grants exactly the notes commands to the app window.
+// app_permissions grants exactly the app's own commands to its window.
 fn app_permissions() capabilities.PermissionSet {
 	mut perms := capabilities.new_permission_set()
-	for cmd in notes_commands {
+	mut commands := notes_commands.clone()
+	commands << rates_commands
+	for cmd in commands {
 		perms.grant(capabilities.Capability{
 			window:  window_name
 			command: cmd
@@ -371,9 +378,13 @@ fn frontend_assets() map[string][]u8 {
 }
 
 fn main() {
-	dir := data_dir()
-	os.mkdir_all(dir) or { panic('mobilapp: cannot create ${dir}: ${err}') }
+	dir := data_dir('notes')
+	rates_dir := data_dir('rates')
+	for d in [dir, rates_dir] {
+		os.mkdir_all(d) or { panic('mobilapp: cannot create ${d}: ${err}') }
+	}
 	mut store := new_notes_store(dir) or { panic(err) }
+	mut rates := new_rates_store(rates_dir, download_rates) or { panic(err) }
 
 	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
 		window_name: window_name
@@ -432,6 +443,27 @@ fn main() {
 		wb.emit_all(event_notes_changed, notes_changed_payload('deleted', id, store.notes.len)) or {
 			eprintln('mobilapp: emit ${event_notes_changed}: ${err}')
 		}
+		return 'ok'
+	})
+
+	wb.register_command(command_rates_get, fn [mut rates] (_msg ipc.Message) !string {
+		return rates.get()
+	})
+	wb.register_command(command_rates_refresh, fn [mut rates, mut wb] (_msg ipc.Message) !string {
+		if !rates.begin_refresh() {
+			return 'running' // its event will come
+		}
+		// In a thread: the download may take seconds and commands run on
+		// the WebView's bridge thread, which would freeze the page.
+		spawn refresh_and_notify(mut rates, fn [mut wb] (payload string) {
+			wb.emit_all(event_rates_changed, payload) or {
+				eprintln('mobilapp: emit ${event_rates_changed}: ${err}')
+			}
+		})
+		return 'started'
+	})
+	wb.register_command(command_rates_open_source, fn (_msg ipc.Message) !string {
+		open_rates_source()!
 		return 'ok'
 	})
 
