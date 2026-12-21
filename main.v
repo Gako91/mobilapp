@@ -370,15 +370,7 @@ fn frontend_assets() map[string][]u8 {
 	}
 }
 
-fn C.GC_allow_register_threads()
-
 fn main() {
-	// On Android, Vulpi's JNI glue registers the UI and WebView threads with
-	// Boehm GC (GC_register_my_thread), which aborts unless explicit thread
-	// registration was enabled first. Enable it before any callback is set up.
-	// (Not behind `$if gcboehm ?`: the Android build only defines the GC at C
-	// compile time, so that check is false there although Boehm is linked.)
-	C.GC_allow_register_threads()
 	dir := data_dir()
 	os.mkdir_all(dir) or { panic('mobilapp: cannot create ${dir}: ${err}') }
 	mut store := new_notes_store(dir) or { panic(err) }
@@ -444,7 +436,5 @@ fn main() {
 	})
 
 	_ = wb.create_window('Mini Notes', 420, 840) or { panic(err) }
-	// After create_window, which installs Vulpi's own lifecycle handler.
-	install_lifecycle_handler(mut wb)
 	wb.run() or { panic(err) }
 }
