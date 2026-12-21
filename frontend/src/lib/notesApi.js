@@ -322,3 +322,14 @@ export async function exportNotes(format) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
   return { path: name, shared: false }
 }
+
+/**
+ * A stable hue (0-359) for a tag, so that each tag keeps its color.
+ * Tags differing only by case or accents share it.
+ * @param {string} tag
+ */
+export function tagHue(tag) {
+  let h = 0
+  for (const ch of fold(tag)) h = (Math.imul(h, 31) + (ch.codePointAt(0) ?? 0)) >>> 0
+  return h % 360
+}

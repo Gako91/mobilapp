@@ -1,6 +1,10 @@
 <script>
   import { onMount, tick } from 'svelte';
+  import { flip } from 'svelte/animate';
+  import { fly, scale } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
   import * as api from './lib/notesApi.js';
+  import Icon from './lib/Icon.svelte';
 
   /** @typedef {import('./lib/notesApi.js').Note} Note */
 
@@ -21,6 +25,28 @@
   let visible = $derived(
     api.sortNotes(api.searchNotes(api.filterByTag(notes, activeTag), query), sortOrder),
   );
+  let pinnedNotes = $derived(visible.filter((n) => n.pinned));
+  let otherNotes = $derived(visible.filter((n) => !n.pinned));
+
+  /** The composer shows its fields once focused or filled. */
+  let composerFocused = $state(false);
+  let composerOpen = $derived(
+    composerFocused || title !== '' || content !== '' || tagsText !== '' || error !== '',
+  );
+
+  // Motion: cards glide to their new place; none if the user asks for less.
+  const reduceMotion =
+    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const motion = (/** @type {number} */ ms) => (reduceMotion ? 0 : ms);
+
+  const now = new Date();
+  const hour = now.getHours();
+  const greeting =
+    hour < 5 ? 'Bonne nuit' : hour < 12 ? 'Bonjour' : hour < 18 ? 'Bon après-midi' : 'Bonsoir';
+  const today = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+
+  /** Card color: the hue of its first tag, else the app's violet. */
+  const noteHue = (/** @type {Note} */ note) => (note.tags.length ? api.tagHue(note.tags[0]) : 255);
   let pinnedCount = $derived(visible.filter((n) => n.pinned).length);
 
   /** Id of the note being edited, or null. */
@@ -107,6 +133,8 @@
       title = '';
       content = '';
       tagsText = '';
+      composerFocused = false;
+      /** @type {HTMLElement | null} */ (document.activeElement)?.blur();
     } catch (e) {
       error = `Impossible d'ajouter la note : ${message(e)}`;
     } finally {
@@ -236,6 +264,23 @@
   function editKeydown(event) {
     if (event.key === 'Escape') cancelEdit();
   }
+
+  function closeComposer() {
+    title = '';
+    content = '';
+    tagsText = '';
+    error = '';
+    composerFocused = false;
+    /** @type {HTMLElement | null} */ (document.activeElement)?.blur();
+  }
+
+  /** @param {FocusEvent & { currentTarget: HTMLElement }} event */
+  function composerFocusOut(event) {
+    // Still open while focus moves between the composer's own fields.
+    if (!event.currentTarget.contains(/** @type {Node | null} */ (event.relatedTarget))) {
+      composerFocused = false;
+    }
+  }
 </script>
 
 <svelte:head>
@@ -244,54 +289,86 @@
   <meta name="theme-color" content="#101827" />
 </svelte:head>
 
+<div class="aurora" aria-hidden="true">
+  <span></span><span></span><span></span>
+</div>
+
 <div class="app">
   <header class="header">
     <div class="brand">
-      <div class="logo">N</div>
+      <div class="logo" aria-hidden="true"><Icon name="note" size={20} /></div>
       <div>
         <h1>Mini Notes</h1>
         <p>Ton espace personnel</p>
       </div>
     </div>
-    <span class="note-count">{notes.length} notes</span>
   </header>
 
   <main>
     <section class="welcome">
-      <p class="eyebrow">MON ESPACE</p>
-      <h2>Capture tes idées.</h2>
-      <p>Garde tes pensées et tes idées au même endroit.</p>
+      <p class="eyebrow">{greeting} · {today}</p>
+      <h2>Capture tes <span class="gradient-text">idées.</span></h2>
+      {#if notes.length > 0}
+        <div class="stats">
+          <span><strong>{notes.length}</strong> notes</span>
+          <span><strong>{notes.filter((n) => n.pinned).length}</strong> épinglées</span>
+          <span><strong>{tags.length}</strong> étiquettes</span>
+        </div>
+      {:else}
+        <p>Garde tes pensées et tes idées au même endroit.</p>
+      {/if}
     </section>
 
-    <section class="editor">
-      <h3>Nouvelle note</h3>
-
+    <section
+      class="editor"
+      class:open={composerOpen}
+      onfocusin={() => (composerFocused = true)}
+      onfocusout={composerFocusOut}
+    >
       <form onsubmit={addNote}>
-        <input
-          bind:value={title}
-          placeholder="Titre de la note"
-          maxlength="80"
-          required
-        />
+        <div class="composer-head">
+          <span class="composer-icon" aria-hidden="true"><Icon name="plus" size={18} /></span>
+          <input
+            class="composer-title"
+            bind:value={title}
+            placeholder="Nouvelle note…"
+            aria-label="Titre de la note"
+            maxlength="80"
+            required
+          />
+        </div>
 
-        <textarea
-          bind:value={content}
-          placeholder="Qu'as-tu en tête ?"
-          rows="4"
-          required
-        ></textarea>
+        <div class="composer-body" inert={!composerOpen}>
+          <div class="composer-fields">
+            <textarea
+              bind:value={content}
+              placeholder="Qu'as-tu en tête ?"
+              aria-label="Contenu de la note"
+              rows="4"
+              required
+            ></textarea>
 
-        <input
-          bind:value={tagsText}
-          placeholder="Étiquettes, séparées par des virgules"
-          aria-label="Étiquettes"
-        />
+            <div class="field-with-icon">
+              <Icon name="tag" size={16} />
+              <input
+                bind:value={tagsText}
+                placeholder="Étiquettes, séparées par des virgules"
+                aria-label="Étiquettes"
+              />
+            </div>
 
-        {#if error}
-          <p class="error" role="alert">{error}</p>
-        {/if}
+            {#if error}
+              <p class="error" role="alert">{error}</p>
+            {/if}
 
-        <button type="submit" disabled={saving}>+ Ajouter une note</button>
+            <div class="composer-actions">
+              <button type="button" class="ghost" onclick={closeComposer}>Fermer</button>
+              <button type="submit" class="primary" disabled={saving}>
+                <Icon name="plus" size={16} /> Ajouter
+              </button>
+            </div>
+          </div>
+        </div>
       </form>
     </section>
 
@@ -305,18 +382,24 @@
 
       {#if notes.length > 0}
         <div class="list-tools">
-          <input
-            class="search"
-            type="search"
-            bind:value={query}
-            placeholder="Rechercher…"
-            aria-label="Rechercher dans les notes"
-          />
-          <select class="sort" value={sortOrder} onchange={changeSort} aria-label="Trier les notes">
-            {#each api.SORT_ORDERS as [value, label] (value)}
-              <option {value}>{label}</option>
-            {/each}
-          </select>
+          <div class="field-with-icon search-field">
+            <Icon name="search" size={16} />
+            <input
+              class="search"
+              type="search"
+              bind:value={query}
+              placeholder="Rechercher…"
+              aria-label="Rechercher dans les notes"
+            />
+          </div>
+          <div class="select-wrap">
+            <select class="sort" value={sortOrder} onchange={changeSort} aria-label="Trier les notes">
+              {#each api.SORT_ORDERS as [value, label] (value)}
+                <option {value}>{label}</option>
+              {/each}
+            </select>
+            <Icon name="chevron" size={14} />
+          </div>
         </div>
       {/if}
 
@@ -326,6 +409,7 @@
             <button
               type="button"
               class="tag"
+              style="--hue: {api.tagHue(tag)}"
               aria-pressed={activeTag.toLowerCase() === tag.toLowerCase()}
               onclick={() => selectTag(tag)}
             >#{tag} <span class="tag-count">{count}</span></button>
@@ -334,14 +418,18 @@
       {/if}
 
       {#if notes.length === 0}
-        <div class="empty">
-          <span class="empty-icon">✎</span>
+        <div class="empty" in:fly={{ y: 12, duration: motion(300) }}>
+          <div class="empty-art" aria-hidden="true">
+            <span class="empty-icon"><Icon name="note" size={30} /></span>
+          </div>
           <h3>Aucune note pour le moment</h3>
           <p>Commence par créer ta première note.</p>
         </div>
       {:else if visible.length === 0}
         <div class="empty">
-          <span class="empty-icon">⌕</span>
+          <div class="empty-art" aria-hidden="true">
+            <span class="empty-icon"><Icon name="search" size={28} /></span>
+          </div>
           <h3>Aucun résultat</h3>
           <p>
             Aucune note ne contient « {query.trim()} »{#if activeTag}
@@ -349,98 +437,33 @@
           </p>
         </div>
       {:else}
+        {#if pinnedNotes.length > 0}
+          <p class="group-label"><Icon name="pin" size={12} filled />Épinglées</p>
+          <div class="notes-list">
+            {#each pinnedNotes as note, i (note.id)}
+              <article
+                class="note-card pinned"
+                style="--hue: {noteHue(note)}"
+                animate:flip={{ duration: motion(320), easing: cubicOut }}
+                in:fly={{ y: 16, duration: motion(320), delay: motion(Math.min(i, 8) * 35) }}
+              >
+                {@render cardBody(note)}
+              </article>
+            {/each}
+          </div>
+          {#if otherNotes.length > 0}
+            <p class="group-label">Autres notes</p>
+          {/if}
+        {/if}
         <div class="notes-list">
-          {#each visible as note, i (note.id)}
-            {#if pinnedCount > 0 && (i === 0 || i === pinnedCount)}
-              <p class="group-label">{i === 0 ? 'Épinglées' : 'Autres notes'}</p>
-            {/if}
-            <article class="note-card" class:pinned={note.pinned}>
-              {#if editingId === note.id}
-                <form class="edit-form" onsubmit={saveEdit}>
-                  <input
-                    id="edit-title-{note.id}"
-                    bind:value={editTitle}
-                    aria-label="Titre"
-                    maxlength="80"
-                    required
-                    onkeydown={editKeydown}
-                  />
-                  <textarea
-                    bind:value={editContent}
-                    aria-label="Contenu"
-                    rows="4"
-                    required
-                    onkeydown={editKeydown}
-                  ></textarea>
-                  <input
-                    bind:value={editTags}
-                    placeholder="Étiquettes, séparées par des virgules"
-                    aria-label="Étiquettes"
-                    onkeydown={editKeydown}
-                  />
-
-                  {#if editError}
-                    <p class="error" role="alert">{editError}</p>
-                  {/if}
-
-                  <div class="edit-actions">
-                    <button type="button" class="secondary" onclick={cancelEdit}>Annuler</button>
-                    <button type="submit" disabled={editSaving}>Enregistrer</button>
-                  </div>
-                </form>
-              {:else}
-                <div class="note-top">
-                  <h4>{note.title}</h4>
-                  <div class="note-actions">
-                    <button
-                      class="icon pin"
-                      type="button"
-                      aria-label={note.pinned ? 'Désépingler la note' : 'Épingler la note'}
-                      aria-pressed={note.pinned}
-                      onclick={() => togglePin(note)}
-                    >
-                      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                        <path
-                          d="M9 3h6l-1 6 4 4v2h-5v6l-1 1-1-1v-6H6v-2l4-4z"
-                          fill={note.pinned ? 'currentColor' : 'none'}
-                          stroke="currentColor"
-                          stroke-width="1.8"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-                    </button>
-                    <button
-                      class="icon edit"
-                      type="button"
-                      aria-label="Modifier la note"
-                      onclick={() => startEdit(note)}
-                    >✎</button>
-                    <button
-                      class="icon delete"
-                      type="button"
-                      aria-label="Supprimer la note"
-                      onclick={() => deleteNote(note)}
-                    >×</button>
-                  </div>
-                </div>
-                <p>{note.content}</p>
-                {#if note.tags.length > 0}
-                  <div class="tags">
-                    {#each note.tags as tag (tag)}
-                      <button
-                        type="button"
-                        class="tag"
-                        aria-pressed={activeTag.toLowerCase() === tag.toLowerCase()}
-                        onclick={() => selectTag(tag)}
-                      >#{tag}</button>
-                    {/each}
-                  </div>
-                {/if}
-                <span class="date">
-                  {formatDate(note.created_at)}
-                  {#if note.updated_at}· modifiée le {formatDate(note.updated_at)}{/if}
-                </span>
-              {/if}
+          {#each otherNotes as note, i (note.id)}
+            <article
+              class="note-card"
+              style="--hue: {noteHue(note)}"
+              animate:flip={{ duration: motion(320), easing: cubicOut }}
+              in:fly={{ y: 16, duration: motion(320), delay: motion(Math.min(i, 8) * 35) }}
+            >
+              {@render cardBody(note)}
             </article>
           {/each}
         </div>
@@ -449,18 +472,25 @@
 
     {#if notes.length > 0}
       <section class="export">
-        <h3>Exporter mes notes</h3>
-        <p>
-          {api.isNative && /Android|iPhone|iPad/.test(navigator.userAgent)
-            ? 'Le fichier s\'ouvre dans le menu de partage : Drive, e-mail, messagerie…'
-            : 'Le fichier est enregistré dans ton dossier de téléchargements.'}
-        </p>
+        <div class="export-head">
+          <span class="export-icon" aria-hidden="true"><Icon name="share" size={18} /></span>
+          <div>
+            <h3>Exporter mes notes</h3>
+            <p>
+              {api.isNative && /Android|iPhone|iPad/.test(navigator.userAgent)
+                ? 'Le fichier s\'ouvre dans le menu de partage : Drive, e-mail, messagerie…'
+                : 'Le fichier est enregistré dans ton dossier de téléchargements.'}
+            </p>
+          </div>
+        </div>
         <div class="export-actions">
           <button type="button" disabled={exporting} onclick={() => exportNotes('json')}>
-            Sauvegarde (JSON)
+            <Icon name="archive" size={20} />
+            <span><strong>Sauvegarde</strong><small>JSON complet</small></span>
           </button>
           <button type="button" disabled={exporting} onclick={() => exportNotes('markdown')}>
-            Texte (Markdown)
+            <Icon name="text" size={20} />
+            <span><strong>Texte</strong><small>Markdown lisible</small></span>
           </button>
         </div>
         {#if exportError}
@@ -471,7 +501,7 @@
   </main>
 
   {#if toast}
-    <div class="toast" role="status">
+    <div class="toast" role="status" transition:fly={{ y: 24, duration: motion(220) }}>
       <span>{toast.text}</span>
       {#if toast.undo}
         <button type="button" onclick={undoDelete}>Annuler</button>
@@ -483,3 +513,87 @@
     Mini Notes · Développé avec V + Vulpi + Svelte
   </footer>
 </div>
+
+{#snippet cardBody(/** @type {Note} */ note)}
+  {#if editingId === note.id}
+    <form class="edit-form" onsubmit={saveEdit} in:scale={{ start: 0.98, duration: motion(160) }}>
+      <input
+        id="edit-title-{note.id}"
+        bind:value={editTitle}
+        aria-label="Titre"
+        maxlength="80"
+        required
+        onkeydown={editKeydown}
+      />
+      <textarea
+        bind:value={editContent}
+        aria-label="Contenu"
+        rows="4"
+        required
+        onkeydown={editKeydown}
+      ></textarea>
+      <div class="field-with-icon">
+        <Icon name="tag" size={16} />
+        <input
+          bind:value={editTags}
+          placeholder="Étiquettes, séparées par des virgules"
+          aria-label="Étiquettes"
+          onkeydown={editKeydown}
+        />
+      </div>
+
+      {#if editError}
+        <p class="error" role="alert">{editError}</p>
+      {/if}
+
+      <div class="edit-actions">
+        <button type="button" class="secondary ghost" onclick={cancelEdit}>Annuler</button>
+        <button type="submit" class="primary" disabled={editSaving}>Enregistrer</button>
+      </div>
+    </form>
+  {:else}
+    <div class="note-top">
+      <h4>{note.title}</h4>
+      <div class="note-actions">
+        <button
+          class="icon pin"
+          type="button"
+          aria-label={note.pinned ? 'Désépingler la note' : 'Épingler la note'}
+          aria-pressed={note.pinned}
+          onclick={() => togglePin(note)}
+        ><Icon name="pin" size={16} filled={note.pinned} /></button>
+        <button
+          class="icon edit"
+          type="button"
+          aria-label="Modifier la note"
+          onclick={() => startEdit(note)}
+        ><Icon name="edit" size={16} /></button>
+        <button
+          class="icon delete"
+          type="button"
+          aria-label="Supprimer la note"
+          onclick={() => deleteNote(note)}
+        ><Icon name="trash" size={16} /></button>
+      </div>
+    </div>
+    <p>{note.content}</p>
+    {#if note.tags.length > 0}
+      <div class="tags">
+        {#each note.tags as tag (tag)}
+          <button
+            type="button"
+            class="tag"
+            style="--hue: {api.tagHue(tag)}"
+            aria-pressed={activeTag.toLowerCase() === tag.toLowerCase()}
+            onclick={() => selectTag(tag)}
+          >#{tag}</button>
+        {/each}
+      </div>
+    {/if}
+    <span class="date">
+      <Icon name="clock" size={12} />
+      {formatDate(note.created_at)}
+      {#if note.updated_at}· modifiée le {formatDate(note.updated_at)}{/if}
+    </span>
+  {/if}
+{/snippet}
